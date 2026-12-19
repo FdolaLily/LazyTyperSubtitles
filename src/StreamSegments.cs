@@ -6,24 +6,16 @@ using System.Linq;
 
 internal sealed class R2Files
 {
-    public string Speech, Projector, Id;
+    public readonly string Speech, Projector, Id, Revision;
+    internal bool Standalone=true;
+    internal R2Files(string speech,string projector,string id,string revision)
+    {
+        Speech=speech;Projector=projector;Id=id;Revision=revision;
+    }
     public static R2Files Find()
     {
-        string root=Path.GetDirectoryName(TranslationModel.Folder);
-        try
-        {
-            foreach (string file in new[]{"current_provider.txt","api_provider.txt"})
-                if(File.ReadAllText(Path.Combine(root,file)).Trim()!="local")return null;
-            string id=File.ReadAllText(Path.Combine(root,"local_model.txt")).Trim();
-            if(id!="r2t2-q8" && id!="r2t2-q4")return null;
-            string dir=Path.Combine(TranslationModel.Folder,id);
-            var files=Directory.GetFiles(dir,"*.gguf");
-            string decoder=files.FirstOrDefault(f=>Path.GetFileName(f).StartsWith("Confucius4-R2T2-",StringComparison.OrdinalIgnoreCase));
-            string encoder=files.FirstOrDefault(f=>Path.GetFileName(f).StartsWith("mmproj-Confucius4-R2T2-",StringComparison.OrdinalIgnoreCase));
-            return decoder==null || encoder==null ? null : new R2Files{Speech=decoder,Projector=encoder,Id=id};
-        }
-        catch(IOException){return null;}
-        catch(UnauthorizedAccessException){return null;}
+        string id;
+        return ModelSources.Resolve(out id);
     }
 }
 

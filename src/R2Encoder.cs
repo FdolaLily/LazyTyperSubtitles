@@ -112,7 +112,14 @@ public sealed class R2Encoder : IDisposable
         options.threads = 4;
         options.device = FindDevice();
         options.useGpu = (byte)(options.device == IntPtr.Zero ? 0 : 1);
-        context = mtmd_init_from_file(Encoding.UTF8.GetBytes(Path.GetFullPath(mmprojPath) + "\0"), model, options);
+        byte[] path = Encoding.UTF8.GetBytes(Path.GetFullPath(mmprojPath) + "\0");
+        context = mtmd_init_from_file(path, model, options);
+        if (context == IntPtr.Zero && options.useGpu != 0)
+        {
+            options.device = IntPtr.Zero;
+            options.useGpu = 0;
+            context = mtmd_init_from_file(path, model, options);
+        }
         if (context == IntPtr.Zero) throw new InvalidDataException("R2T2 audio projector failed to load.");
         try
         {

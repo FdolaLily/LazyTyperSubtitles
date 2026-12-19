@@ -36,7 +36,7 @@ class StreamingSmoke
     {
         var steps=new List<SpeechStep>();
         var model=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"engine","silero_vad.onnx");
-        using(var gate=new SpeechGate(Path.Combine(Path.GetDirectoryName(LazySpeech.FindMcp()),"onnxruntime.dll"),model))
+        using(var gate=new SpeechGate(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"engine","onnxruntime.dll"),model))
         {
             var detector=new StreamSegments(steps.Add,gate);
             detector.Append(new short[16000]);

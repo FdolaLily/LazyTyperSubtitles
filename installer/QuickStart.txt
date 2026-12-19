@@ -1,0 +1,26 @@
+﻿LazyTyper 字幕  |  Windows 11 x64
+
+首次使用
+1. 安装版会在当前用户目录安装并启动。便携版请将 ZIP 完整解压到可写文件夹，双击 LazyTyper中文字幕.exe。请保留 engine、models 和 portable.flag。
+2. 在首次打开的模型窗口下载推荐模型，或导入已有文件。推荐组合约 4.92 GB，建议预留至少 6 GB 空间。下载由你发起，支持取消、重试和校验。来源为 Hugging Face，网络受限时可在其他电脑准备好模型，再复制 models 文件夹。
+3. 在 Chrome 播放视频。浮窗只使用 Chrome 播放的声音，多个有声标签页会混音。翻译和听写在电脑上进行，不需要 LazyTyper、Python 或云端密钥。
+
+自己准备模型
+• 听写目录 models\asr 需要两个文件。推荐 Confucius4-R2T2-Q8_0.gguf 和 mmproj-Confucius4-R2T2-Q8_0.gguf。
+  https://huggingface.co/netease-youdao/Confucius4-R2T2-GGUF
+• 翻译目录 models\translation 放入 Qwen3.5-4B-Q4_K_M.gguf 等兼容的单文件 Qwen 文本模型。
+  https://huggingface.co/unsloth/Qwen3.5-4B-GGUF
+• 请遵守各模型作者的使用许可。若只需原文，可只安装听写模型。
+• 点击浮窗左侧的型号或右键托盘图标，可重新下载或导入其他本机目录中的模型。
+
+外观和窗口
+• 点双语按钮左边的滑杆图标，打开“外观”。译文和原文可独立调字号和颜色。背景透明度从 0% 不透明到 100% 透明，文字和按钮保持清晰。点保存后生效。
+• 按住文字或空白区域拖动浮窗，拖动边缘或右下角调整大小。位置和大小会自动保存。右键绿色声波托盘图标可重置位置和大小。
+• 在“字幕”页切换流式、平衡、整句，设置听写及字幕语言、口头语过滤、停留时间、置顶和静音时保留末句。停留时间越长，快速对白越容易合并或跳过部分内容。
+• 点击双语切换显示原文。暂停停止采集，隐藏后仍会听写。左键托盘图标或再次启动即可找回浮窗。点击 × 退出。
+
+迁移和排查
+• 退出后可以复制整个程序目录到另一台 Windows 11 x64 电脑。程序内的模型使用相对路径。外部目录需另行复制或重新指定。便携设置保存在同目录的 settings.json。
+• 显卡支持 Vulkan 时可加速，无合适设备会尝试使用 CPU，速度取决于电脑性能。若提示缺少 Visual C++ 运行库，按提示从微软安装最新 x64 v14 版本并重新启动。
+  https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist/
+• 安装版默认目录为 %LOCALAPPDATA%\Programs\LazyTyperSubtitles。卸载时先退出浮窗，备份需要保留的模型和偏好，再删除程序目录及对应快捷方式。

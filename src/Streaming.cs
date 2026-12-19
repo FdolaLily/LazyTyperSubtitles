@@ -17,14 +17,15 @@ public sealed partial class CaptionService
     static SpeechGate OpenGate()
     {
         try{
-            string dir=Path.GetDirectoryName(LazySpeech.FindMcp());
-            return new SpeechGate(Path.Combine(dir,"onnxruntime.dll"),
-                Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"engine","silero_vad.onnx"));
+            string engine=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"engine");
+            string runtime=Path.Combine(engine,"onnxruntime.dll");
+            if(!File.Exists(runtime) && !ModelSources.Portable)runtime=Path.Combine(Path.GetDirectoryName(LazySpeech.FindMcp()),"onnxruntime.dll");
+            return new SpeechGate(runtime,Path.Combine(engine,"silero_vad.onnx"));
         }
         catch(Exception){LatencyProbe.Note("gate_unavailable",null,0);return null;}
     }
 
-    void StreamSession(int pid,int epoch,R2Decoder recognizer,LocalQwen translator,string model,Preferences p)
+    void StreamSession(int pid,int epoch,R2Decoder recognizer,LocalQwen translator,R2Files model,Preferences p)
     {
         using(var gate=OpenGate())
         using(var stop=CancellationTokenSource.CreateLinkedTokenSource(exit.Token))
@@ -54,7 +55,7 @@ public sealed partial class CaptionService
                 catch(Exception){}
             })){Name="Chrome stream",IsBackground=true};
             capture.SetApartmentState(ApartmentState.MTA);
-            update("","",false);
+            Ready();
             LatencyProbe.Note("ready",null,0);
             capture.Start();
             try{
@@ -66,8 +67,7 @@ public sealed partial class CaptionService
                 {
                     if(check.ElapsedMilliseconds>=1800){
                         check.Restart();
-                        var files=R2Files.Find();
-                        if(files==null || files.Id!=model)return;
+                        if(ModelsChanged(model.Id,model.Revision))return;
                     }
                     detector.Flush();
                     SpeechStep step;

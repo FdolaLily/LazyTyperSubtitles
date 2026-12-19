@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [string] $ArchivePath,
+    [string] $OnnxArchivePath,
     [switch] $PassThru
 )
 
@@ -8,6 +9,12 @@ $ErrorActionPreference = 'Stop'
 $engine = Join-Path (Split-Path -Parent $PSScriptRoot) 'vendor\engine'
 $url = 'https://github.com/ggml-org/llama.cpp/releases/download/b13494/llama-b13494-bin-win-vulkan-x64.zip'
 $archiveHash = '8f818781ad7e71cd4456761a57a8dde9b070dc4ec925d8aa76fc5ba84985452f'
+$onnxUrl = 'https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.32.0/microsoft.ml.onnxruntime.1.32.0.nupkg'
+$onnxHash = 'A9150BC2992CBBB6722070DA9910E1FFA989A8BFC67BDD5BB8E745CA755641DB'
+$onnxFiles = [ordered]@{
+    'onnxruntime.dll' = '348C3D29D6995EEE37E3451825EADDB7EA7400BE3AFDA6CA2286B12BC775F042'
+    'onnxruntime_providers_shared.dll' = '6CAF57AC07C9CF72FB4E73C5BB0FE156F02DD60BBBD7385530C9A5654F10F950'
+}
 
 # LocalQwen uses the b13494 native ABI. Also check cached files on offline builds.
 $hashes = [ordered]@{
@@ -21,7 +28,8 @@ $hashes = [ordered]@{
     'libomp.dll'           = '1E4222F195D84E7355109D778E751DFE3C085E42C947F7FE3D7853181329DD40'
     'llama.dll'            = '7B9F17D1C4C14F1266B5118BF4F3413C65ADFF461FFA375599FB2A405DD55BC3'
 }
-$licenses = 'LICENSE-llama.cpp', 'LICENSE-LLVM-OpenMP', 'LICENSE-Silero', 'silero_vad.onnx'
+$licenses = 'LICENSE-llama.cpp', 'LICENSE-LLVM-OpenMP', 'LICENSE-Silero', 'silero_vad.onnx',
+    'LICENSE-ONNXRuntime', 'LICENSE-ONNXRuntime-ThirdPartyNotices.txt', 'LICENSE-ONNXRuntime-Privacy.md'
 if ((Get-FileHash -LiteralPath (Join-Path $engine 'silero_vad.onnx') -Algorithm SHA256).Hash -ne '59892301a48e373121ff29ef512598b4e5ff7ebba1a461e05d490fb3c21b354b') {
     throw 'Restore the pinned Silero VAD model from the repository.'
 }
@@ -30,36 +38,36 @@ foreach ($name in $licenses) {
         throw "Restore vendor\engine\$name from the repository before building."
     }
 }
-$needed = foreach ($name in $hashes.Keys) {
-    $path = Join-Path $engine $name
-    if (!(Test-Path -LiteralPath $path -PathType Leaf) -or
-        (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $hashes[$name]) {
-        $name
+function Restore-EngineFiles($Title, $SourceUrl, $PackagePath, $PackageHash, $FileHashes, $EntryPrefix) {
+    $needed = foreach ($name in $FileHashes.Keys) {
+        $path = Join-Path $engine $name
+        if (!(Test-Path -LiteralPath $path -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $FileHashes[$name]) {
+            $name
+        }
     }
-}
-
-if ($needed) {
+    if (!$needed) { return }
     $temporary = $null
     try {
-        if (!$ArchivePath) {
-            Write-Host 'Downloading llama.cpp b13494 (Windows x64 Vulkan)...'
+        if (!$PackagePath) {
+            Write-Host "Downloading $Title..."
             $temporary = [IO.Path]::GetTempFileName()
-            $ArchivePath = $temporary
-            Invoke-WebRequest -Uri $url -OutFile $ArchivePath -UseBasicParsing
+            $PackagePath = $temporary
+            Invoke-WebRequest -Uri $SourceUrl -OutFile $PackagePath -UseBasicParsing
         }
-        $archive = (Resolve-Path -LiteralPath $ArchivePath).ProviderPath
-        if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $archiveHash) {
-            throw 'SHA256 mismatch. The llama.cpp archive was rejected before extraction.'
+        $archive = (Resolve-Path -LiteralPath $PackagePath).ProviderPath
+        if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $PackageHash) {
+            throw "SHA256 mismatch. Rejected $Title before extraction."
         }
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $zip = [IO.Compression.ZipFile]::OpenRead($archive)
         try {
             foreach ($name in $needed) {
-                $entry = $zip.GetEntry($name)
-                if (!$entry) { throw "Missing $name in llama.cpp archive." }
+                $entry = $zip.GetEntry($EntryPrefix + $name)
+                if (!$entry) { throw "Missing $name in $Title." }
                 $dest = Join-Path $engine $name
                 [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $dest, $true)
-                if ((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash -ne $hashes[$name]) {
+                if ((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash -ne $FileHashes[$name]) {
                     throw "SHA256 mismatch for $name."
                 }
             }
@@ -70,6 +78,8 @@ if ($needed) {
         if ($temporary) { Remove-Item -LiteralPath $temporary -Force }
     }
 }
+Restore-EngineFiles 'llama.cpp b13494 (Windows x64)' $url $ArchivePath $archiveHash $hashes ''
+Restore-EngineFiles 'Microsoft.ML.OnnxRuntime 1.32.0 (Windows x64 CPU)' $onnxUrl $OnnxArchivePath $onnxHash $onnxFiles 'runtimes/win-x64/native/'
 if ($PassThru) {
-    foreach ($name in (@($hashes.Keys) + $licenses)) { Join-Path $engine $name }
+    foreach ($name in (@($hashes.Keys) + @($onnxFiles.Keys) + $licenses)) { Join-Path $engine $name }
 }

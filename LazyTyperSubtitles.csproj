@@ -35,7 +35,7 @@
     <Reference Include="System.Web.Extensions" />
     <Compile Include="src\*.cs" />
     <None Include="scripts\*.ps1" />
-    <Content Include="vendor\engine\LICENSE-*;vendor\engine\ggml-base.dll;vendor\engine\ggml-cpu-haswell.dll;vendor\engine\ggml-cpu-x64.dll;vendor\engine\ggml-cpu-zen4.dll;vendor\engine\ggml-vulkan.dll;vendor\engine\ggml.dll;vendor\engine\libomp.dll;vendor\engine\llama.dll;vendor\engine\mtmd.dll;vendor\engine\silero_vad.onnx">
+    <Content Include="vendor\engine\LICENSE-*;vendor\engine\ggml-base.dll;vendor\engine\ggml-cpu-haswell.dll;vendor\engine\ggml-cpu-x64.dll;vendor\engine\ggml-cpu-zen4.dll;vendor\engine\ggml-vulkan.dll;vendor\engine\ggml.dll;vendor\engine\libomp.dll;vendor\engine\llama.dll;vendor\engine\mtmd.dll;vendor\engine\silero_vad.onnx;vendor\engine\onnxruntime.dll;vendor\engine\onnxruntime_providers_shared.dll">
       <Link>engine\%(Filename)%(Extension)</Link>
       <TargetPath>engine\%(Filename)%(Extension)</TargetPath>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

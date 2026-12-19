@@ -1,5 +1,6 @@
 using System;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -44,6 +45,14 @@ public sealed partial class LocalQwen : IDisposable
     }
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true, ExactSpelling=true)]
     static extern IntPtr LoadLibraryExW(string file, IntPtr reserved, uint flags);
+    [DllImport("kernel32.dll", ExactSpelling=true)]
+    static extern bool FreeLibrary(IntPtr module);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    static extern int GetPackagesByPackageFamily(string family, ref uint count, [Out] IntPtr[] names, ref uint size, IntPtr buffer);
+    [DllImport("kernelbase.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    static extern int GetStagedPackageOrigin(string fullName, out int origin);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    static extern int GetPackagePathByFullName(string fullName, ref uint size, StringBuilder path);
     [DllImport(G, CallingConvention=C)] static extern IntPtr ggml_backend_load(string path);
     [DllImport(G, CallingConvention=C)] static extern UIntPtr ggml_backend_dev_count();
     [DllImport(G, CallingConvention=C)] static extern IntPtr ggml_backend_dev_get(UIntPtr index);
@@ -69,10 +78,88 @@ public sealed partial class LocalQwen : IDisposable
     [DllImport(L, CallingConvention=C)] static extern void llama_model_free(IntPtr model);
 
     static readonly object startup = new object();
+    static bool runtimeReady;
     static bool initialized;
     static IntPtr gpu;
     static string deviceName = "CPU";
-    public string DeviceName { get { return deviceName; } }
+    public string DeviceName { get; private set; }
+
+    // No runtime DLLs are redistributed. Bind only to System32 or an existing
+    // Microsoft Store / Windows inbox Desktop VCLibs package for this user.
+    // Keep successful references for the process lifetime (including Silero).
+    static bool PinRuntime(string dir)
+    {
+        string[] names = { "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll" };
+        var handles = new IntPtr[names.Length];
+        int loaded = 0;
+        try
+        {
+            foreach (string name in names)
+            {
+                string path = Path.Combine(dir, name);
+                if (!File.Exists(path)) return false;
+                var v = FileVersionInfo.GetVersionInfo(path);
+                // 14.40.33728 is the oldest tested set for these exact imports.
+                if (v.FileMajorPart != 14 || v.FileMinorPart < 40 ||
+                    (v.FileMinorPart == 40 && v.FileBuildPart < 33728)) return false;
+            }
+            foreach (string name in names)
+            {
+                var handle = LoadLibraryExW(Path.Combine(dir, name), IntPtr.Zero, 0x900);
+                if (handle == IntPtr.Zero) return false;
+                handles[loaded++] = handle;
+            }
+            return true;
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+        catch (Win32Exception) { return false; }
+        finally
+        {
+            if (loaded != handles.Length)
+                while (loaded > 0) FreeLibrary(handles[--loaded]);
+        }
+    }
+
+    static bool PinDesktopFramework()
+    {
+        const string family = "Microsoft.VCLibs.140.00.UWPDesktop_8wekyb3d8bbwe";
+        const int moreSpace = 122;
+        uint count = 0, size = 0;
+        if (GetPackagesByPackageFamily(family, ref count, null, ref size, IntPtr.Zero) != moreSpace ||
+            count == 0 || count > 128 || size == 0 || size > 65536) return false;
+        var names = new IntPtr[count];
+        IntPtr buffer = Marshal.AllocHGlobal((int)size * 2);
+        try
+        {
+            if (GetPackagesByPackageFamily(family, ref count, names, ref size, buffer) != 0) return false;
+            for (int i=0; i<count; i++)
+            {
+                string full = Marshal.PtrToStringUni(names[i]);
+                int origin;
+                if (full == null || !full.EndsWith("_x64__8wekyb3d8bbwe", StringComparison.OrdinalIgnoreCase) ||
+                    GetStagedPackageOrigin(full, out origin) != 0 || (origin != 2 && origin != 3)) continue;
+                uint length = 0;
+                if (GetPackagePathByFullName(full, ref length, null) != moreSpace || length > 32768) continue;
+                var dir = new StringBuilder((int)length);
+                if (GetPackagePathByFullName(full, ref length, dir) == 0 && PinRuntime(dir.ToString())) return true;
+            }
+            return false;
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    internal static bool RuntimeReady()
+    {
+        lock (startup)
+        {
+            if (runtimeReady) return true;
+            if (IntPtr.Size != 8) return false;
+            try { runtimeReady = PinRuntime(Environment.SystemDirectory) || PinDesktopFramework(); }
+            catch (EntryPointNotFoundException) { return false; }
+            return runtimeReady;
+        }
+    }
     static bool Load(string name)
     {
         string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "engine", name);
@@ -87,10 +174,13 @@ public sealed partial class LocalQwen : IDisposable
             if (IntPtr.Size != 8 || Marshal.SizeOf(typeof(ModelParams)) != 80 ||
                 Marshal.SizeOf(typeof(ContextParams)) != 176 || Marshal.SizeOf(typeof(Batch)) != 56)
                 throw new PlatformNotSupportedException("llama.cpp b13494 requires Windows x64.");
+            if (!RuntimeReady()) throw new DllNotFoundException("Microsoft Visual C++ v14 x64 runtime required.");
             foreach (string name in new[] { "libomp.dll", "ggml-base.dll", G, L })
                 if (!Load(name)) throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot load engine\\" + name);
             // Load by basename only after pinning the intended DLL from the engine directory.
-            if (Load("ggml-vulkan.dll")) ggml_backend_load("ggml-vulkan.dll");
+            if (File.Exists(Path.Combine(Environment.SystemDirectory, "vulkan-1.dll")) &&
+                File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "engine", "ggml-vulkan.dll")) &&
+                Load("ggml-vulkan.dll")) ggml_backend_load("ggml-vulkan.dll");
             bool cpu = false;
             foreach (string name in new[] { "ggml-cpu-zen4.dll", "ggml-cpu-haswell.dll", "ggml-cpu-x64.dll" })
                 if (Load(name) && ggml_backend_load(name) != IntPtr.Zero) { cpu = true; break; }
@@ -125,25 +215,14 @@ public sealed partial class LocalQwen : IDisposable
         Start();
         try
         {
-            var mp = llama_model_default_params();
             devices = Marshal.AllocHGlobal(2 * IntPtr.Size);
-            Marshal.WriteIntPtr(devices, gpu);
-            Marshal.WriteIntPtr(devices, IntPtr.Size, IntPtr.Zero);
-            mp.devices = devices;
-            mp.splitMode = 0;
-            mp.mainGpu = gpu != IntPtr.Zero ? 0 : -1;
-            mp.gpuLayers = gpu != IntPtr.Zero ? 999 : 0;
-            model = llama_model_load_from_file(Encoding.UTF8.GetBytes(Path.GetFullPath(modelPath)+"\0"), mp);
-            if (model == IntPtr.Zero) throw new InvalidOperationException("Qwen model load failed.");
+            byte[] file = Encoding.UTF8.GetBytes(Path.GetFullPath(modelPath)+"\0");
+            // A Vulkan driver may enumerate a GPU without being able to allocate
+            // this model or its context. Release the partial model before retrying.
+            if (!TryOpen(file, gpu) && (gpu == IntPtr.Zero || !TryOpen(file, IntPtr.Zero)))
+                throw new InvalidOperationException("Qwen model or context creation failed.");
             suffix = asr ? String.Empty : AssistantPrefix(model);
             vocab = llama_model_get_vocab(model);
-            var cp = llama_context_default_params();
-            cp.ctx = 1024;
-            cp.batch = BatchSize;
-            cp.ubatch = 256;
-            cp.threads = cp.batchThreads = gpu == IntPtr.Zero ? 6 : 3;
-            context = llama_init_from_model(model, cp);
-            if (context == IntPtr.Zero) throw new InvalidOperationException("Qwen context creation failed.");
             memory = llama_get_memory(context);
             sampler = llama_sampler_init_greedy();
             if (vocab == IntPtr.Zero || memory == IntPtr.Zero || sampler == IntPtr.Zero)
@@ -151,6 +230,35 @@ public sealed partial class LocalQwen : IDisposable
             buffer = Marshal.AllocHGlobal(BatchSize * sizeof(int));
         }
         catch { Dispose(); throw; }
+    }
+
+    bool TryOpen(byte[] file, IntPtr device)
+    {
+        bool cpu = device == IntPtr.Zero;
+        Marshal.WriteIntPtr(devices, device);
+        Marshal.WriteIntPtr(devices, IntPtr.Size, IntPtr.Zero);
+        var mp = llama_model_default_params();
+        mp.devices = devices;
+        mp.splitMode = 0;
+        mp.mainGpu = cpu ? -1 : 0;
+        mp.gpuLayers = cpu ? 0 : 999;
+        model = llama_model_load_from_file(file, mp);
+        if (model == IntPtr.Zero) return false;
+        var cp = llama_context_default_params();
+        cp.ctx = 1024;
+        cp.batch = BatchSize;
+        cp.ubatch = 256;
+        cp.threads = cp.batchThreads = cpu ? Math.Min(6, Environment.ProcessorCount) : 3;
+        if (cpu) cp.opOffload = cp.offloadKqv = 0;
+        context = llama_init_from_model(model, cp);
+        if (context == IntPtr.Zero)
+        {
+            llama_model_free(model);
+            model = IntPtr.Zero;
+            return false;
+        }
+        DeviceName = cpu ? "CPU" : deviceName;
+        return true;
     }
 
     void Decode(int n)

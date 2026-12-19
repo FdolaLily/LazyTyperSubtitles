@@ -1,43 +1,82 @@
 [CmdletBinding()]
 param(
-    [string] $ModelPath = (Join-Path $env:APPDATA 'com.lazytyper.desktop\local-models\polish-qwen35-4b\qwen3.5-4b-q4_k_m.gguf'),
+    [string] $ModelPath,
     [switch] $Streaming,
     [switch] $Dialog,
-    [switch] $SettingsOnly
+    [switch] $SettingsOnly,
+    [ValidateNotNullOrEmpty()] [string] $PortableDirectory
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $out = Join-Path $root 'bin\Tests'
-[void][IO.Directory]::CreateDirectory($out)
 $src = @(Get-ChildItem -LiteralPath (Join-Path $root 'src') -File -Filter '*.cs' | Select-Object -ExpandProperty FullName)
 $options = @('/nologo','/target:exe','/platform:x64','/codepage:65001','/optimize+','/langversion:5',
     '/r:System.Web.Extensions.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll')
 
-function Invoke-CaptionCheck([string] $Name, [string[]] $Arguments) {
-    $exe = Join-Path $out "$Name.exe"
+function Get-SpeechReference {
+    $speech = Get-ChildItem -LiteralPath "$env:WINDIR\Microsoft.NET\assembly\GAC_MSIL\System.Speech" -Filter 'System.Speech.dll' -File -Recurse | Select-Object -First 1
+    if (!$speech) { throw 'System.Speech is missing.' }
+    return "/r:$($speech.FullName)"
+}
+
+function Invoke-CaptionCheck([string] $Name, [string[]] $Arguments, [string] $Exe = (Join-Path $out "$Name.exe")) {
     $test = @(Join-Path $root "tests\$Name.cs")
-    if ($Name -eq 'StreamingSmoke') { $test += (Join-Path $root 'tests\SpeechSmoke.cs') }
+    if ($Name -in 'StreamingSmoke','PortableSmoke') { $test += (Join-Path $root 'tests\SpeechSmoke.cs') }
     & $compiler @options "/out:$exe" "/main:$Name" @src @test
     if ($LASTEXITCODE -ne 0) { throw "Compilation failed for $Name" }
     & $exe @Arguments
     if ($LASTEXITCODE -ne 0) { throw "Check failed for $Name" }
 }
 
+if ($PSBoundParameters.ContainsKey('PortableDirectory')) {
+    if ($Streaming -or $Dialog -or $SettingsOnly -or $PSBoundParameters.ContainsKey('ModelPath')) {
+        throw 'Use -PortableDirectory on its own.'
+    }
+    $directory = (Get-Item -LiteralPath $PortableDirectory).FullName
+    if (![IO.File]::Exists((Join-Path $directory 'portable.flag'))) {
+        throw "Missing portable.flag in $directory"
+    }
+    foreach ($folder in 'engine','models\asr','models\translation') {
+        if (![IO.Directory]::Exists((Join-Path $directory $folder))) {
+            throw "Missing $folder in $directory"
+        }
+    }
+    $options += Get-SpeechReference
+    # Portable discovery is relative to the executable. Reserve only our own file.
+    $probe = Join-Path $directory ("PortableSmoke-" + [Guid]::NewGuid().ToString('N') + '.exe')
+    [IO.File]::Open($probe, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write).Dispose()
+    try {
+        Invoke-CaptionCheck -Name 'PortableSmoke' -Exe $probe
+    } finally {
+        if ([IO.File]::Exists($probe)) { Remove-Item -LiteralPath $probe -Force }
+    }
+    return
+}
+
+[void][IO.Directory]::CreateDirectory($out)
 Invoke-CaptionCheck 'SettingsSmoke'
 Invoke-CaptionCheck 'CleanupSmoke'
 Invoke-CaptionCheck 'PacingSmoke'
 Invoke-CaptionCheck 'LanguageSmoke'
-if ($Dialog) { Invoke-CaptionCheck 'DialogSmoke'; return }
+Invoke-CaptionCheck 'ModelSourcesSmoke'
+Invoke-CaptionCheck 'DownloadSmoke'
+if ($Dialog) {
+    Invoke-CaptionCheck 'DialogSmoke'
+    Invoke-CaptionCheck 'OverlaySmoke'
+    Invoke-CaptionCheck 'SetupSmoke'
+    return
+}
 if ($SettingsOnly) { return }
-$speech = Get-ChildItem -LiteralPath "$env:WINDIR\Microsoft.NET\assembly\GAC_MSIL\System.Speech" -Filter 'System.Speech.dll' -File -Recurse | Select-Object -First 1
-if (!$speech) { throw 'System.Speech is missing.' }
-$options += "/r:$($speech.FullName)"
+$options += Get-SpeechReference
 if (!$Streaming) { Invoke-CaptionCheck 'SpeechSmoke' }
 $engine = Join-Path $out 'engine'
 [void][IO.Directory]::CreateDirectory($engine)
 $files = & (Join-Path $PSScriptRoot 'restore-engine.ps1') -PassThru
 Copy-Item -LiteralPath $files -Destination $engine -Force
 if ($Streaming) { Invoke-CaptionCheck 'StreamingSmoke'; return }
+if (!$PSBoundParameters.ContainsKey('ModelPath')) {
+    $ModelPath = Join-Path $env:APPDATA 'com.lazytyper.desktop\local-models\polish-qwen35-4b\qwen3.5-4b-q4_k_m.gguf'
+}
 Invoke-CaptionCheck 'TranslationSmoke' @((Resolve-Path -LiteralPath $ModelPath).ProviderPath)

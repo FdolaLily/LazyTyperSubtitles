@@ -21,6 +21,122 @@ internal sealed partial class CaptionSettings
         g.SmoothingMode=previous;
     }
 
+    abstract class FieldButton : Button
+    {
+        protected bool hot;
+        protected FieldButton()
+        {
+            Cursor=Cursors.Hand;
+            FlatStyle=FlatStyle.Flat;
+            FlatAppearance.BorderSize=0;
+            UseVisualStyleBackColor=false;
+            DoubleBuffered=true;
+        }
+        protected override void OnMouseEnter(EventArgs e){hot=true;Invalidate();base.OnMouseEnter(e);}
+        protected override void OnMouseLeave(EventArgs e){hot=false;Invalidate();base.OnMouseLeave(e);}
+        protected override void OnGotFocus(EventArgs e){base.OnGotFocus(e);Invalidate();}
+        protected override void OnLostFocus(EventArgs e){base.OnLostFocus(e);Invalidate();}
+    }
+
+    sealed class PageTab : FieldButton
+    {
+        internal bool Selected { get; private set; }
+        internal void SelectPage(bool selected)
+        {
+            Selected=selected;
+            AccessibleDescription=selected?"当前页面":"切换页面";
+            Invalidate();
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g=e.Graphics;
+            g.Clear(Dark);
+            var bounds=ClientRectangle;
+            TextRenderer.DrawText(g,Text,Font,bounds,Selected?Mint:hot?Ink:Muted,
+                TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine);
+            if(Selected){
+                int h=Math.Max(2,Height/16);
+                using(var brush=new SolidBrush(Mint))g.FillRectangle(brush,0,Height-h,Width,h);
+            }
+            if(Focused && ShowFocusCues)
+                ControlPaint.DrawFocusRectangle(g,Rectangle.Inflate(bounds,-3,-4),Mint,Dark);
+        }
+    }
+
+    sealed class ColorChoice : FieldButton
+    {
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g=e.Graphics;
+            g.Clear(hot?Hover:Surface);
+            ControlPaint.DrawBorder(g,ClientRectangle,Focused||hot?Mint:Edge,ButtonBorderStyle.Solid);
+            int pad=Height/4,side=Height-2*pad;
+            var swatch=new Rectangle(pad,pad,side,side);
+            using(var brush=new SolidBrush(ColorTranslator.FromHtml(Text)))g.FillRectangle(brush,swatch);
+            ControlPaint.DrawBorder(g,Rectangle.Inflate(swatch,1,1),Muted,ButtonBorderStyle.Solid);
+            var label=new Rectangle(Height,0,Width-2*Height,Height);
+            TextRenderer.DrawText(g,Text,Font,label,Ink,TextFormatFlags.NoPadding|TextFormatFlags.VerticalCenter|
+                TextFormatFlags.NoPrefix|TextFormatFlags.HorizontalCenter|TextFormatFlags.SingleLine);
+            int r=Math.Max(2,Height/11);
+            using(var dots=new SolidBrush(hot?Mint:Muted)){
+                for(int i=-1;i<=1;i++)g.FillEllipse(dots,Width-Height/2+i*2*r,(Height-r)/2,r,r);
+            }
+        }
+    }
+
+    // The paired numeric input handles keyboard control and screen-reader
+    // access. Pointer interaction uses the same value, including both ends.
+    sealed class OpacityTrack : Control
+    {
+        readonly NumericUpDown field;
+        int Radius { get {return Math.Max(4,Height/5);} }
+        internal OpacityTrack(NumericUpDown field)
+        {
+            this.field=field;
+            field.ValueChanged+=delegate{Invalidate();};
+            SetStyle(ControlStyles.Selectable,false);
+            TabStop=false;Cursor=Cursors.Hand;DoubleBuffered=true;
+        }
+        void UpdateValue(int x)
+        {
+            int span=Math.Max(1,Width-2*Radius-2);
+            field.Value=Math.Round(100M*Math.Max(0,Math.Min(span,x-Radius-1))/span);
+        }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if(e.Button!=MouseButtons.Left)return;
+            field.Focus();
+            Capture=true;
+            UpdateValue(e.X);
+        }
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if(Capture && (e.Button&MouseButtons.Left)!=0)UpdateValue(e.X);
+        }
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if(e.Button==MouseButtons.Left)Capture=false;
+            base.OnMouseUp(e);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g=e.Graphics;
+            g.Clear(Dark);
+            int r=Radius,left=r+1,right=Width-r-1,y=Height/2;
+            int x=left+(int)Math.Round((right-left)*field.Value/100M);
+            g.SmoothingMode=SmoothingMode.AntiAlias;
+            using(var bar=new Pen(Edge,Math.Max(2,Height/10))){
+                bar.StartCap=bar.EndCap=LineCap.Round;
+                g.DrawLine(bar,left,y,right,y);
+                bar.Color=Mint;
+                if(x>left)g.DrawLine(bar,left,y,x,y);
+            }
+            using(var knob=new SolidBrush(Mint))g.FillEllipse(knob,x-r,y-r,2*r,2*r);
+        }
+    }
+
     // Keep native selection, keyboard search and accessibility. Draw the
     // closed field as one surface instead of the system's separate button.
     sealed class LanguagePicker : ComboBox

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -21,6 +22,10 @@ internal sealed partial class CaptionSettings : Form
     readonly Label durationHint=new Label();
     readonly float scale;
     readonly Font normal,heading,small;
+    const int Header=50;
+    readonly List<Control> subtitlesPage=new List<Control>(),appearancePage=new List<Control>();
+    List<Control> building;
+    readonly PageTab subtitlesTab=new PageTab(),appearanceTab=new PageTab();
     internal Preferences Result { get {return values;} }
     internal static string ModeLabel(string mode){return ModeNames[Math.Max(0,Array.IndexOf(Modes,mode))];}
 
@@ -29,6 +34,7 @@ internal sealed partial class CaptionSettings : Form
         bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel);}
     T Place<T>(T c,int x,int y,int w,int h) where T:Control
     {
+        if(building!=null){building.Add(c);y+=Header;}
         c.Bounds=new Rectangle(U(x),U(y),U(w),U(h));
         Controls.Add(c);
         return c;
@@ -105,26 +111,53 @@ internal sealed partial class CaptionSettings : Form
         both.Enabled=to!="original" && sources[source.SelectedIndex]!=to;
     }
 
+    void Page(bool appearance)
+    {
+        SuspendLayout();
+        foreach(Control item in subtitlesPage)item.Visible=!appearance;
+        foreach(Control item in appearancePage)item.Visible=appearance;
+        subtitlesTab.SelectPage(!appearance);
+        appearanceTab.SelectPage(appearance);
+        ResumeLayout(false);
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg,Keys keyData)
+    {
+        if(keyData==(Keys.Control|Keys.Tab) || keyData==(Keys.Control|Keys.Shift|Keys.Tab)){
+            if(appearanceTab.Selected)subtitlesTab.PerformClick();else appearanceTab.PerformClick();
+            return true;
+        }
+        return base.ProcessCmdKey(ref msg,keyData);
+    }
+
     internal CaptionSettings(Preferences initial,TranslationModel model,string asr,bool streaming,Rectangle screen,float dpi)
     {
         values=CaptionService.ForModels(initial,model,asr);
         sources=CaptionLanguages.Sources(asr);
         targets=CaptionLanguages.Targets(model);
-        scale=Math.Max(.75f,Math.Min(dpi,Math.Min((screen.Height-60)/486f,(screen.Width-20)/522f)));
+        scale=Math.Max(.75f,Math.Min(dpi,Math.Min((screen.Height-60)/(486f+Header),(screen.Width-20)/522f)));
         normal=Face(14,false);heading=Face(14,true);small=Face(12.5f,false);
         AutoScaleMode=AutoScaleMode.None;
         Text="字幕设置";
         BackColor=Dark;ForeColor=Ink;Font=normal;
         FormBorderStyle=FormBorderStyle.FixedDialog;ShowInTaskbar=false;ShowIcon=false;
         MinimizeBox=MaximizeBox=false;StartPosition=FormStartPosition.Manual;
-        ClientSize=new Size(U(522),U(486));
+        ClientSize=new Size(U(522),U(486+Header));
         Location=new Point(screen.Left+(screen.Width-Width)/2,screen.Top+(screen.Height-Height)/2);
         int dark=1;DwmSetWindowAttribute(Handle,20,ref dark,4);
         SuspendLayout();
-        LabelAt("显示模式",24,15,118);
+        subtitlesTab.Text="字幕";appearanceTab.Text="外观";
+        subtitlesTab.Font=appearanceTab.Font=heading;
+        Place(subtitlesTab,24,6,64,42);
+        Place(appearanceTab,96,6,64,42);
+        subtitlesTab.Click+=delegate{Page(false);subtitlesTab.Focus();};
+        appearanceTab.Click+=delegate{Page(true);appearanceTab.Focus();};
         var engine=LabelAt((String.IsNullOrWhiteSpace(asr)?"LazyTyper":asr.ToUpperInvariant())+
-            "   /   "+(model==null?"仅原文":model.Name),135,15,363,true);
+            "   /   "+(model==null?"仅原文":model.Name),170,15,328,true);
         engine.TextAlign=ContentAlignment.MiddleRight;
+        Place(new Panel{BackColor=Surface},24,48,474,1);
+        building=subtitlesPage;
+        LabelAt("显示模式",24,15,118);
         var explanation=LabelAt("",24,84,476,true);
         Choices(ModeNames,Modes,values.Mode,43,delegate(string id){
             values.Mode=id;
@@ -162,13 +195,18 @@ internal sealed partial class CaptionSettings : Form
         Check(keep,"静音时保留末句",values.KeepLast,336,374,164);
         source.SelectedIndexChanged+=delegate{SyncBilingual();};
         target.SelectedIndexChanged+=delegate{SyncBilingual();};SyncBilingual();
-        Place(new Panel{BackColor=Surface},24,420,474,1);
-        var save=ActionButton("保存",292,435,100);save.BackColor=Mint;save.ForeColor=Dark;AcceptButton=save;
-        var cancel=ActionButton("取消",404,435,94);cancel.DialogResult=DialogResult.Cancel;CancelButton=cancel;
+        building=appearancePage;
+        BuildAppearance();
+        building=null;
+        Page(false);
+        Place(new Panel{BackColor=Surface},24,Header+420,474,1);
+        var save=ActionButton("保存",292,Header+435,100);save.BackColor=Mint;save.ForeColor=Dark;AcceptButton=save;
+        var cancel=ActionButton("取消",404,Header+435,94);cancel.DialogResult=DialogResult.Cancel;CancelButton=cancel;
         save.Click+=delegate{
             values.Source=sources[source.SelectedIndex];values.Target=targets[target.SelectedIndex];
             values.HoldMs=automatic.Checked?0:(int)(seconds.Value*1000);
             values.AlwaysOnTop=pin.Checked;values.KeepLast=keep.Checked;values.Bilingual=both.Checked;
+            ReadAppearance();
             DialogResult=DialogResult.OK;
         };
         ResumeLayout();

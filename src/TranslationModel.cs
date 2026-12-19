@@ -11,6 +11,8 @@ public sealed class TranslationModel
 {
     public string PathName { get; private set; }
     public string Name { get; private set; }
+    internal string Revision { get; private set; }
+    internal bool IsCurrent { get { return Revision == ModelSources.Revision(PathName); } }
     public static readonly string Folder = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         @"com.lazytyper.desktop\local-models");
@@ -23,21 +25,18 @@ public sealed class TranslationModel
     {
         try
         {
-            if (String.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path)) return null;
+            if (!ModelSources.LocalPath(path)) return null;
             string full = Path.GetFullPath(path);
             if (full.StartsWith(@"\\") || !File.Exists(full)) return null;
             string file = Path.GetFileName(full);
             var match = FilePattern.Match(file);
             if (!match.Success || Regex.IsMatch(file, "mmproj|embed|rerank|asr|vl-|coder|incomplete|partial|of-000", RegexOptions.IgnoreCase))
                 return null;
-            using (var data = File.Open(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            {
-                if (data.Length < 1024 || data.ReadByte()!=71 || data.ReadByte()!=71 || data.ReadByte()!=85 || data.ReadByte()!=70)
-                    return null;
-            }
+            string revision = ModelSources.Revision(full);
+            if (revision == null) return null;
             string ver = match.Groups["version"].Value.Replace("_",".");
             if(ver=="35" || ver=="25") ver=ver.Insert(1,".");
-            return new TranslationModel { PathName=full, Name="Qwen"+ver+"-"+match.Groups["size"].Value+"B" };
+            return new TranslationModel { PathName=full, Revision=revision, Name="Qwen"+ver+"-"+match.Groups["size"].Value+"B" };
         }
         catch (Exception e) {
             if (e is IOException || e is UnauthorizedAccessException || e is ArgumentException || e is NotSupportedException) return null;
@@ -47,11 +46,26 @@ public sealed class TranslationModel
 
     public static List<TranslationModel> Installed(string folder, params string[] extra)
     {
+        string portable = String.Equals(folder, Folder, StringComparison.OrdinalIgnoreCase)
+            ? ModelSources.TranslationFolder : folder;
+        return Discover(portable,ModelSources.Portable && String.Equals(folder,Folder,StringComparison.OrdinalIgnoreCase)?null:folder,extra);
+    }
+
+    internal static List<TranslationModel> Discover(string portable, string legacy, params string[] extra)
+    {
         var files = new List<string>();
         try
         {
-            if (Directory.Exists(folder))
-                foreach (var dir in Directory.GetDirectories(folder, "polish-qwen*"))
+            if (ModelSources.LocalPath(portable) && Directory.Exists(portable))
+                files.AddRange(Directory.GetFiles(portable, "qwen*.gguf"));
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        var adjacent = new HashSet<string>(files, StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            if (ModelSources.LocalPath(legacy) && Directory.Exists(legacy))
+                foreach (var dir in Directory.GetDirectories(legacy, "polish-qwen*"))
                 {
                     try { files.AddRange(Directory.GetFiles(dir,"*.gguf")); }
                     catch (IOException) { }
@@ -60,9 +74,10 @@ public sealed class TranslationModel
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
-        files.AddRange(extra);
+        if (extra != null) files.AddRange(extra);
         return files.Distinct(StringComparer.OrdinalIgnoreCase).Select(FromFile)
-            .Where(m=>m!=null).OrderByDescending(m=>m.Name=="Qwen3.5-4B")
+            .Where(m=>m!=null).OrderByDescending(m=>adjacent.Contains(m.PathName))
+            .ThenByDescending(m=>m.Name=="Qwen3.5-4B")
             .ThenBy(m=>m.Name,StringComparer.OrdinalIgnoreCase).ThenBy(m=>m.PathName,StringComparer.OrdinalIgnoreCase).ToList();
     }
 
@@ -80,12 +95,34 @@ public sealed class TranslationModel
 // Only UI preferences are stored. Save a new model after successfully loading it.
 public sealed class Preferences
 {
-    static readonly string Config = Path.Combine(
+    static readonly string Root=AppDomain.CurrentDomain.BaseDirectory;
+    static readonly string Config = ModelSources.Portable?Path.Combine(Root,"settings.json"):Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LazyTyperSubtitles", "settings.json");
     static readonly Regex LanguageTag = new Regex(
         @"\A[a-z]{2,3}(?:-[a-z]{4})?(?:-[a-z]{2}|-[0-9]{3})?\z", RegexOptions.CultureInvariant);
     string mode = "balanced", filter = "normal", source = "en", target = "zh";
     int holdMs;
+    int sourceFont=15, translationFont=25, transparency=4;
+    string sourceInk="#B5C1D0", translationInk="#FFFFFF";
+    static string ColorCode(string value,string fallback){
+        return Regex.IsMatch(value??"", @"\A#[0-9a-fA-F]{6}\z") ? value.ToUpperInvariant() : fallback;
+    }
+    public int SourceFontSize {get{return sourceFont;}set{sourceFont=Math.Max(10,Math.Min(64,value));}}
+    public int TranslationFontSize {get{return translationFont;}set{translationFont=Math.Max(10,Math.Min(64,value));}}
+    public string SourceColor {get{return sourceInk;}set{sourceInk=ColorCode(value,"#B5C1D0");}}
+    public string TranslationColor {get{return translationInk;}set{translationInk=ColorCode(value,"#FFFFFF");}}
+    public int BackgroundTransparency {get{return transparency;}set{transparency=Math.Max(0,Math.Min(100,value));}}
+    public int WindowLeft {get;set;}
+    public int WindowTop {get;set;}
+    public int WindowWidth {get;set;}
+    public int WindowHeight {get;set;}
+    public string AsrPath {get;set;}
+    // An explicit ASR-only setup is complete even without a translation file.
+    // Retain Target so adding a translator later restores the preferred language.
+    public bool SpeechOnlySetup {get;set;}
+    internal bool NeedsTranslationSetup {
+        get {return !SpeechOnlySetup && Target!="original" && Source!=Target;}
+    }
 
     public bool Bilingual { get; set; }
     public string ModelPath { get; set; }
@@ -142,7 +179,29 @@ public sealed class Preferences
         return String.Join("-", parts);
     }
 
-    public static Preferences Load() { return Load(Config); }
+    static string ResolveLocal(string path)
+    {
+        if(path==null || !path.StartsWith(@".\",StringComparison.Ordinal))return path;
+        try{
+            string full=Path.GetFullPath(Path.Combine(Root,path));
+            if(full.StartsWith(Root,StringComparison.OrdinalIgnoreCase))return full;
+        }catch(ArgumentException){}catch(IOException){}catch(NotSupportedException){}
+        return null;
+    }
+    static string Relative(string path)
+    {
+        return path!=null && path.StartsWith(Root,StringComparison.OrdinalIgnoreCase)
+            ? @".\"+path.Substring(Root.Length) : path;
+    }
+    public static Preferences Load()
+    {
+        var p=Load(Config);
+        if(ModelSources.Portable){
+            p.AsrPath=ResolveLocal(p.AsrPath);
+            p.ModelPath=ResolveLocal(p.ModelPath);
+        }
+        return p;
+    }
     internal static Preferences Load(string path)
     {
         try
@@ -153,6 +212,17 @@ public sealed class Preferences
             var p = new Preferences();
             if (data == null) return p;
             object v;
+            if (data.TryGetValue("AsrPath", out v)) p.AsrPath = v as string;
+            if (data.TryGetValue("SpeechOnlySetup", out v) && v is bool) p.SpeechOnlySetup = (bool)v;
+            if (data.TryGetValue("SourceFontSize", out v) && v is int) p.SourceFontSize = (int)v;
+            if (data.TryGetValue("TranslationFontSize", out v) && v is int) p.TranslationFontSize = (int)v;
+            if (data.TryGetValue("BackgroundTransparency", out v) && v is int) p.BackgroundTransparency = (int)v;
+            if (data.TryGetValue("SourceColor", out v)) p.SourceColor = v as string;
+            if (data.TryGetValue("TranslationColor", out v)) p.TranslationColor = v as string;
+            if (data.TryGetValue("WindowLeft", out v) && v is int) p.WindowLeft = (int)v;
+            if (data.TryGetValue("WindowTop", out v) && v is int) p.WindowTop = (int)v;
+            if (data.TryGetValue("WindowWidth", out v) && v is int) p.WindowWidth = (int)v;
+            if (data.TryGetValue("WindowHeight", out v) && v is int) p.WindowHeight = (int)v;
             if (data.TryGetValue("Bilingual", out v) && v is bool) p.Bilingual = (bool)v;
             if (data.TryGetValue("ModelPath", out v)) p.ModelPath = v as string;
             if (data.TryGetValue("AlwaysOnTop", out v) && v is bool) p.AlwaysOnTop = (bool)v;
@@ -166,7 +236,14 @@ public sealed class Preferences
         }
         catch (Exception) { return new Preferences(); }
     }
-    public bool Save() { return Save(Config); }
+    public bool Save()
+    {
+        if(!ModelSources.Portable)return Save(Config);
+        var snapshot=Copy();
+        snapshot.AsrPath=Relative(AsrPath);
+        snapshot.ModelPath=Relative(ModelPath);
+        return snapshot.Save(Config);
+    }
     internal bool Save(string path)
     {
         string temp = null;

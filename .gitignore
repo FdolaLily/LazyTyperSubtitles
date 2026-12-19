@@ -9,11 +9,14 @@
 *.dll
 *.pdb
 *.zip
+*.nupkg
 *.gguf
 *.onnx
 !vendor/engine/silero_vad.onnx
 *.wav
 *.part
+*.partial
+settings.json
 *.log
 *.tmp
 *.cache

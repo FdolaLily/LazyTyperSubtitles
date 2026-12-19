@@ -1,7 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Text;
 using System.Text.RegularExpressions;
 
 // Recognition and subtitle output are separate capabilities. The menu lists
@@ -60,15 +58,9 @@ internal static class CaptionLanguages
 
     public static string CurrentAsrId()
     {
-        try
-        {
-            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "com.lazytyper.desktop", "local_model.txt");
-            string id = File.ReadAllText(path, Encoding.UTF8).Trim().ToLowerInvariant();
-            return Regex.IsMatch(id, @"^[a-z0-9][a-z0-9_.-]{0,99}$") ? id : "";
-        }
-        catch (IOException) { return ""; }
-        catch (UnauthorizedAccessException) { return ""; }
+        string id;
+        ModelSources.Resolve(out id);
+        return id;
     }
 
     const string Common = "fr de es pt it ru ar";
@@ -79,7 +71,7 @@ internal static class CaptionLanguages
     {
         string id = (asrId ?? "").Trim().ToLowerInvariant().Replace('_','-');
         // https://huggingface.co/netease-youdao/Confucius4-R2T2#supported-languages
-        if (id == "r2t2-q8" || id == "r2t2-q4")
+        if (id.StartsWith("r2t2-", StringComparison.Ordinal))
             return ("auto en zh ja ko " + Common).Split(' ');
         // https://huggingface.co/Qwen/Qwen3-ASR-1.7B#released-models-description-and-download
         if (id == "qwen3-asr" || id.StartsWith("qwen3-asr-", StringComparison.Ordinal))

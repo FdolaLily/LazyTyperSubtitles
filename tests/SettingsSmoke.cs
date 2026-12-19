@@ -28,6 +28,10 @@ class SettingsSmoke
         var p=Preferences.Load(path);
         Check(NewDefaults(p) && p.Bilingual && p.ModelPath==null,"Defaults for missing settings");
         Check(p.Save(path) && File.Exists(path),"Create an isolated settings file");
+        Check(p.NeedsTranslationSetup,"Offer a translator on first run");
+        p.SpeechOnlySetup=true;
+        Check(p.Save(path) && !Preferences.Load(path).NeedsTranslationSetup && Preferences.Load(path).Target=="zh",
+            "ASR-only setup skips repeated prompts and retains target for future translation");
 
         string legacy=json.Serialize(new { Bilingual=false, ModelPath=model });
         File.WriteAllText(path,legacy);

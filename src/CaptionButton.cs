@@ -28,11 +28,14 @@ internal sealed class CaptionButton : Button
     protected override void OnMouseUp(MouseEventArgs e) {down=false; Invalidate(); base.OnMouseUp(e);}
     protected override void OnPaint(PaintEventArgs e)
     {
-        Graphics g=e.Graphics;
+        DrawFace(e.Graphics);
+    }
+    internal void DrawFace(Graphics g)
+    {
         g.SmoothingMode=SmoothingMode.AntiAlias;
         bool hot=over || (Focused && ShowFocusCues);
-        g.Clear(hot ? (part==Part.Close ? Color.FromArgb(182,57,70) :
-            down ? Color.FromArgb(60,73,89) : Color.FromArgb(42,51,63)) : Parent.BackColor);
+        if(hot)using(var fill=new SolidBrush(part==Part.Close?Color.FromArgb(182,57,70):
+            down ? Color.FromArgb(60,73,89) : Color.FromArgb(42,51,63)))g.FillRectangle(fill,ClientRectangle);
         float x=(Width-1)*0.5f, y=(Height-1)*0.5f, u=Height/34f;
         Color ink=hot ? Color.White : Active ? Color.FromArgb(97,226,183) : Color.FromArgb(204,214,227);
         using (var pen=new Pen(ink,1.6f*u))
@@ -82,9 +85,9 @@ internal sealed class CaptionButton : Button
                     g.DrawLines(pen,new[]{new PointF(arrow-3.3f*u,y-1.6f*u),new PointF(arrow,y+1.7f*u),new PointF(arrow+3.3f*u,y-1.6f*u)});
                     text.X=(int)(28*u); text.Width=Width-text.X-(int)(18*u);
                 }
-                TextRenderer.DrawText(g,Text,Font,text,ink,TextFormatFlags.VerticalCenter|
-                    TextFormatFlags.HorizontalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|
-                    TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis);
+                using(var format=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center,
+                    FormatFlags=StringFormatFlags.NoWrap,Trimming=StringTrimming.EllipsisCharacter})
+                    g.DrawString(Text,Font,brush,text,format);
             }
         }
     }

@@ -43,6 +43,8 @@ sealed partial class Subtitles
         shortcuts.Items.Add(showItem);
         showItem.Click+=delegate{if(Visible)Hide();else RestoreOverlay();};
         shortcuts.Items.Add("字幕设置…",null,delegate{EditSettings();});
+        shortcuts.Items.Add("下载或导入模型…",null,delegate{RestoreOverlay();SetupModels();});
+        shortcuts.Items.Add("重置浮窗位置和大小",null,delegate{RestoreOverlay();PositionOverlay(true);});
         shortcuts.Items.Add(modeItem);
         var modes=(ToolStripDropDownMenu)modeItem.DropDown;
         modes.BackColor=shortcuts.BackColor;modes.ForeColor=Color.White;
@@ -62,7 +64,7 @@ sealed partial class Subtitles
         foreach(ToolStripItem item in shortcuts.Items)
             if(item is ToolStripMenuItem)item.Padding=new Padding(U(6),U(4),U(10),U(4));
         shortcuts.Opening+=delegate(object o,System.ComponentModel.CancelEventArgs e){
-            if(editor!=null){e.Cancel=true;editor.Activate();return;}
+            if(editor!=null || setup!=null){e.Cancel=true;if(editor!=null)editor.Activate();else setup.Activate();return;}
             showItem.Text=Visible?"隐藏字幕":"显示字幕";
             playItem.Text=paused?"继续听写":"暂停听写";
             pinItem.Checked=preferences.AlwaysOnTop;
@@ -86,6 +88,7 @@ sealed partial class Subtitles
     void RestoreOverlay()
     {
         if(editor!=null){editor.Activate();return;}
+        if(setup!=null){setup.Activate();return;}
         if(!Visible)Show();
         WindowState=FormWindowState.Normal;
         BringToFront();Activate();
@@ -107,6 +110,9 @@ sealed partial class Subtitles
             try{
                 if(dialog.ShowDialog(this)==DialogResult.OK){
                     dialog.Result.ModelPath=preferences.ModelPath;
+                    dialog.Result.AsrPath=preferences.AsrPath;
+                    dialog.Result.SpeechOnlySetup=preferences.SpeechOnlySetup;
+                    if(choice==null)dialog.Result.Target=preferences.Target;
                     ApplySettings(dialog.Result);
                 }
             }finally{editor=null;}
@@ -117,6 +123,7 @@ sealed partial class Subtitles
         bool restart=value.Mode!=preferences.Mode || value.Filter!=preferences.Filter ||
             value.Source!=preferences.Source || value.Target!=preferences.Target;
         preferences=value;
+        StyleFonts();
         if(restart){captions.Reset();pendingPaint=null;}
         captions.Configure(value.Mode,value.HoldMs);
         service.Configure(value);
