@@ -70,6 +70,8 @@ sealed partial class Subtitles : Form
 
     public Subtitles() : this(Preferences.Load())
     {
+        voiceReady=true;
+        ConfigureVoice();
         captions.Current=service.Current;
         pendingStart=delegate{service.Start();BeginInvoke((Action)FirstRun);};
         Shown+=delegate{
@@ -160,7 +162,7 @@ sealed partial class Subtitles : Form
             if(toolbarVisible && model.Level!=v){model.Level=v;drawPending=true;}
             if(drawPending)PaintOverlay();
         };
-        FormClosing+=delegate{exiting=true;anim.Stop();service.Stop();};
+        FormClosing+=delegate{exiting=true;anim.Stop();if(voice!=null)voice.Dispose();service.Stop();};
         FormClosed+=delegate{DisposeTray();if(popup!=null)popup.Dispose();anim.Dispose();help.Dispose();};
     }
 

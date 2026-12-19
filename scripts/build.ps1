@@ -9,6 +9,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$wpf = Join-Path (Split-Path -Parent $compiler) 'WPF'
 $framework = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full'
 if ($framework.Release -lt 528040 -or !(Test-Path -LiteralPath $compiler -PathType Leaf)) {
     throw 'This project requires Windows x64 with .NET Framework 4.8 or later.'
@@ -28,6 +29,7 @@ $options = @(
     '/codepage:65001', '/warn:4', "/out:$exe",
     '/reference:System.dll', '/reference:System.Core.dll', '/reference:System.Drawing.dll',
     '/reference:System.Windows.Forms.dll', '/reference:System.Web.Extensions.dll',
+    "/r:$wpf\WindowsBase.dll", "/r:$wpf\UIAutomationClient.dll", "/r:$wpf\UIAutomationTypes.dll",
     '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll',
     "/resource:$root\vendor\lexicons\english-notices.txt,english-notices.txt",
     "/resource:$root\vendor\lexicons\names-notices.txt,names-notices.txt"

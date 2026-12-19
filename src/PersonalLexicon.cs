@@ -145,6 +145,7 @@ internal sealed class PersonalLexicon
     internal static IEnumerable<PersonalEntry> Import(string path)
     {
         var rows=new List<PersonalEntry>();
+        bool plain=String.Equals(Path.GetExtension(path),".txt",StringComparison.OrdinalIgnoreCase);
         using(var input=new StringReader(ReadText(path))){
             int line=0;
             string row;
@@ -156,6 +157,13 @@ internal sealed class PersonalLexicon
                 if(line==1 && (row=="误识别或别名\t标准原文" ||
                     row=="Alias\tOriginal\tChinese" || row=="Alias\tOriginal"))continue;
                 string[] fields=row.Split('\t');
+                // LazyTyper's plain-text replacements are user-selected,
+                // never read automatically from another application's profile.
+                if(plain && fields.Length==1){
+                    fields=row.Split(new[]{" -> "},2,StringSplitOptions.None);
+                    if(fields.Length!=2 || String.IsNullOrWhiteSpace(fields[0]))
+                        throw new FormatException("第 "+line+" 行请使用“别名 -> 标准原文”或制表符分隔。");
+                }
                 if(fields.Length<2 || fields.Length>3)
                     throw new FormatException("第 "+line+" 行需要两列或三列，请用制表符分隔。");
                 if(rows.Count>=Limit)throw new FormatException("个人词库最多可保存 "+Limit+" 条。");

@@ -77,6 +77,7 @@ sealed partial class Subtitles
     }
     void RefreshRecognition()
     {
+        ConfigureVoice(true);
         captions.Reset();pendingPaint=null;
         if(speaking){shown=original="";speaking=false;LayoutLines();}
         service.RefreshModels();

@@ -80,6 +80,13 @@ internal sealed class CaptionLexicon : IDisposable
             db=LexiconDatabase.Available?LexiconDatabase.Open():null;
             settings=null;
         }
+        UsePersonal(snapshot);
+        race=racing;
+        foreach(string name in names.Where(k=>k.Value<now).Select(k=>k.Key).ToArray())names.Remove(name);
+    }
+
+    void UsePersonal(PersonalLexicon snapshot)
+    {
         if(settings!=snapshot){
             settings=snapshot;
             custom.Clear();
@@ -93,8 +100,17 @@ internal sealed class CaptionLexicon : IDisposable
             names.Clear();
             techUntil=graphicsUntil=-1;
         }
-        race=racing;
-        foreach(string name in names.Where(k=>k.Value<now).Select(k=>k.Key).ToArray())names.Remove(name);
+    }
+
+    // Dictation uses only the user's aliases. No downloaded dictionaries,
+    // language-specific guesses, topic memory or translated names.
+    internal static string ApplyPersonal(string text,PersonalLexicon snapshot)
+    {
+        if(!snapshot.Entries.Any())return text;
+        using(var lexicon=new CaptionLexicon()){
+            lexicon.UsePersonal(snapshot);
+            return lexicon.Apply(text,null,false).Text;
+        }
     }
 
     internal string HotWords(bool japanese)

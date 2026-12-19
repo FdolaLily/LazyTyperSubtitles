@@ -2,6 +2,8 @@
 param(
     [string] $ModelPath,
     [switch] $Streaming,
+    [switch] $CompareVoice,
+    [switch] $VoiceTyping,
     [switch] $Dialog,
     [switch] $SettingsOnly,
     [ValidateNotNullOrEmpty()] [string] $PortableDirectory
@@ -10,10 +12,12 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$wpf = Join-Path (Split-Path -Parent $compiler) 'WPF'
 $out = Join-Path $root 'bin\Tests'
 $src = @(Get-ChildItem -LiteralPath (Join-Path $root 'src') -File -Filter '*.cs' | Select-Object -ExpandProperty FullName)
 $options = @('/nologo','/target:exe','/platform:x64','/codepage:65001','/optimize+','/langversion:5',
     '/r:System.Web.Extensions.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll',
+    "/r:$wpf\WindowsBase.dll", "/r:$wpf\UIAutomationClient.dll", "/r:$wpf\UIAutomationTypes.dll",
     '/r:System.IO.Compression.dll','/r:System.IO.Compression.FileSystem.dll',
     "/resource:$root\vendor\lexicons\english-notices.txt,english-notices.txt",
     "/resource:$root\vendor\lexicons\names-notices.txt,names-notices.txt")
@@ -34,11 +38,29 @@ function Invoke-CaptionCheck([string] $Name, [string[]] $Arguments, [string] $Ex
         $test += (Join-Path $root 'tests\SongGateSmoke.cs')
         $test += (Join-Path $root 'tests\SessionSmoke.cs')
     }
-    if ($Name -in 'StreamingSmoke','PortableSmoke') { $test += (Join-Path $root 'tests\SpeechSmoke.cs') }
+    if ($Name -in 'StreamingSmoke','PortableSmoke','VoiceComparison','VoiceTypingSmoke') { $test += (Join-Path $root 'tests\SpeechSmoke.cs') }
+    if ($Name -eq 'StreamingSmoke') { $test += (Join-Path $root 'tests\VoiceRecognitionSmoke.cs') }
+    if ($Name -in 'VoiceSmoke','DialogSmoke','VoiceTypingSmoke') { $test += (Join-Path $root 'tests\VoiceOutputSmoke.cs') }
     & $compiler @options "/out:$exe" "/main:$Name" @src @test
     if ($LASTEXITCODE -ne 0) { throw "Compilation failed for $Name" }
     & $exe @Arguments
     if ($LASTEXITCODE -ne 0) { throw "Check failed for $Name" }
+}
+
+function Copy-TestEngine {
+    $engine = Join-Path $out 'engine'
+    [void][IO.Directory]::CreateDirectory($engine)
+    $files = & (Join-Path $PSScriptRoot 'restore-engine.ps1') -PassThru
+    Copy-Item -LiteralPath $files -Destination $engine -Force
+}
+
+if ($CompareVoice -or $VoiceTyping) {
+    if ($PSBoundParameters.Count -ne 1) { throw 'Use -CompareVoice or -VoiceTyping on its own.' }
+    $options += Get-SpeechReference
+    Copy-TestEngine
+    if ($CompareVoice) { Invoke-CaptionCheck 'VoiceComparison' }
+    else { Invoke-CaptionCheck 'VoiceTypingSmoke' }
+    return
 }
 
 if ($PSBoundParameters.ContainsKey('PortableDirectory')) {
@@ -70,6 +92,7 @@ if ($PSBoundParameters.ContainsKey('PortableDirectory')) {
 Invoke-CaptionCheck 'LexiconSmoke'
 Invoke-CaptionCheck 'PersonalLexiconSmoke'
 Invoke-CaptionCheck 'SettingsSmoke'
+Invoke-CaptionCheck 'VoiceSmoke'
 Invoke-CaptionCheck 'CleanupSmoke'
 Invoke-CaptionCheck 'PacingSmoke'
 Invoke-CaptionCheck 'LanguageSmoke'
@@ -85,10 +108,7 @@ if ($Dialog) {
 if ($SettingsOnly) { return }
 $options += Get-SpeechReference
 if (!$Streaming) { Invoke-CaptionCheck 'SpeechSmoke' }
-$engine = Join-Path $out 'engine'
-[void][IO.Directory]::CreateDirectory($engine)
-$files = & (Join-Path $PSScriptRoot 'restore-engine.ps1') -PassThru
-Copy-Item -LiteralPath $files -Destination $engine -Force
+Copy-TestEngine
 if ($Streaming) { Invoke-CaptionCheck 'StreamingSmoke'; return }
 if (!$PSBoundParameters.ContainsKey('ModelPath')) {
     $ModelPath = Join-Path $env:APPDATA 'com.lazytyper.desktop\local-models\polish-qwen35-4b\qwen3.5-4b-q4_k_m.gguf'

@@ -47,8 +47,14 @@ internal static class PortableSmoke
     static string Transcribe(R2Files files, List<SpeechStep> steps)
     {
         var sentences = new List<string>();
-        using (var decoder = new R2Decoder(files.Speech, files.Projector))
+        using (var decoder = new R2Decoder(files))
         {
+            using(var voice=new VoiceRecognizer(new PersonalLexicon(new PersonalEntry[0],null))){
+                var options=new Preferences{ShareAsr=true,VoiceEnabled=true};
+                string dictated=voice.Recognize(options,SpeechSmoke.MakeClip(),System.Threading.CancellationToken.None);
+                CheckText(dictated,@"(?i)\bhello\b.*\bgame\b");
+                Console.WriteLine("Portable voice input OK");
+            }
             Console.WriteLine("R2T2 device: {0}", decoder.DeviceName);
             int segment = -1;
             foreach (var step in steps)

@@ -99,7 +99,7 @@ internal sealed class LexiconDialog : Form
         ActionButton("新增",356,384,76,delegate{AddRow();});
         remove=ActionButton("删除",440,384,76,delegate{RemoveRows();});
         remove.AccessibleName="删除个人词条";
-        ActionButton("导入 TSV",536,384,92,delegate{Import();});
+        ActionButton("导入词条",536,384,92,delegate{Import();});
         export=ActionButton("导出 TSV",636,384,92,delegate{Export();});
         SetupGrid();
         foreach(var entry in initial.Entries)Append(entry);
@@ -305,7 +305,7 @@ internal sealed class LexiconDialog : Form
             var area=grid.ClientRectangle;
             area.Y+=grid.ColumnHeadersHeight;
             area.Height-=grid.ColumnHeadersHeight;
-            TextRenderer.DrawText(e.Graphics,"点击“新增”或导入 TSV，添加个人词条",normal,area,Muted,
+            TextRenderer.DrawText(e.Graphics,"点击“新增”或导入词条，供字幕和语音输入共用",normal,area,Muted,
                 TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
         };
         Place(grid,24,431,704,168);
@@ -367,8 +367,8 @@ internal sealed class LexiconDialog : Form
     }
     void Import()
     {
-        using(var dialog=new OpenFileDialog{Title="导入个人词库（UTF-8，按别名、标准原文、可选译名排列）",
-            Filter="制表符分隔文件|*.tsv;*.txt",RestoreDirectory=true}){
+        using(var dialog=new OpenFileDialog{Title="导入字幕和语音输入共用词条（UTF-8）",
+            Filter="TSV 词库或 LazyTyper 文本替换|*.tsv;*.txt",RestoreDirectory=true}){
             if(dialog.ShowDialog(this)!=DialogResult.OK)return;
             try{
                 var incoming=PersonalLexicon.Import(dialog.FileName);

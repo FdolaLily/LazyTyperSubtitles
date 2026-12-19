@@ -13,6 +13,7 @@ sealed partial class Subtitles
     readonly NotifyIcon tray=new NotifyIcon();
     readonly ContextMenuStrip shortcuts=new ContextMenuStrip();
     readonly ToolStripMenuItem showItem=new ToolStripMenuItem(),pinItem=new ToolStripMenuItem("字幕置顶"),
+        voiceItem=new ToolStripMenuItem("语音输入设置"),
         playItem=new ToolStripMenuItem("开始听写"),pauseItem=new ToolStripMenuItem("暂停听写"),
         modeItem=new ToolStripMenuItem("显示模式"),sourceItem=new ToolStripMenuItem("原声语言");
     Form editor;
@@ -90,6 +91,8 @@ sealed partial class Subtitles
         pauseItem.Click+=delegate{SetPaused(true);};
         shortcuts.Items.Add(new ToolStripSeparator());
         shortcuts.Items.Add("字幕设置",null,delegate{EditSettings();});
+        shortcuts.Items.Add(voiceItem);
+        voiceItem.Click+=delegate{EditSettings(true);};
         shortcuts.Items.Add("词库管理",null,delegate{EditLexicon();});
         shortcuts.Items.Add("下载或导入模型",null,delegate{RestoreOverlay();SetupModels();});
         shortcuts.Items.Add("重置浮窗位置和大小",null,delegate{RestoreOverlay();PositionOverlay(true);});
@@ -135,7 +138,9 @@ sealed partial class Subtitles
     void RefreshTray()
     {
         string name=CaptionSettings.ModeLabel(preferences.Mode);
-        tray.Text="LazyTyper 字幕 · "+name+(paused?" · 已暂停":"")+(sleeping?" · 已休眠":"");
+        voiceItem.Checked=preferences.VoiceEnabled;
+        tray.Text="LazyTyper 字幕 · "+name+(paused?" · 已暂停":"")+(sleeping?" · 已休眠":"")+
+            (preferences.VoiceEnabled?" · 语音输入已启用":"");
         showItem.Text=Visible?"隐藏字幕":"显示字幕";
         playItem.Enabled=paused || !Visible;
         pauseItem.Enabled=!paused && !sleeping;
@@ -167,10 +172,10 @@ sealed partial class Subtitles
             finally{editor=null;}
         }
     }
-    void EditSettings()
+    void EditSettings(bool voicePage=false)
     {
         if(editor!=null){editor.Activate();return;}
-        RestoreOverlay();
+        if(!voicePage)RestoreOverlay();
         string asr=CaptionLanguages.CurrentAsrId();
         bool live=asr.StartsWith("r2t2-",StringComparison.Ordinal) && mode!="LazyTyper 分段听写";
         bool? login=LoginStartup.Enabled();
@@ -179,6 +184,7 @@ sealed partial class Subtitles
         {
             editor=dialog;
             try{
+                if(voicePage)dialog.ShowVoicePage();
                 dialog.FormClosing+=delegate(object sender,FormClosingEventArgs e){
                     if(dialog.DialogResult!=DialogResult.OK || !login.HasValue || login==dialog.StartAtLogin)return;
                     if(LoginStartup.SetEnabled(dialog.StartAtLogin))return;
@@ -206,6 +212,7 @@ sealed partial class Subtitles
         bool restart=value.Mode!=preferences.Mode || value.Filter!=preferences.Filter ||
             value.Source!=preferences.Source || value.Target!=preferences.Target || value.ShareAsr!=preferences.ShareAsr;
         preferences=value;
+        ConfigureVoice();
         StyleFonts();
         if(restart){captions.Reset();pendingPaint=null;shown=original="";speaking=false;}
         captions.Configure(value.Mode,value.HoldMs);

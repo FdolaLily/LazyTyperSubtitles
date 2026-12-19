@@ -67,7 +67,12 @@ sealed partial class Subtitles
         using(var menu=BuildModelMenu(new[]{choice}))CheckMenuLayout(menu,previews,6,8,2,0);
         mode=prior;
         RefreshMenuItems("r2t2-q8");
-        CheckMenuLayout(shortcuts,previews,7,11,1,2);
+        CheckMenuLayout(shortcuts,previews,7,12,1,2);
+        preferences.VoiceEnabled=true;
+        RefreshTray();
+        AssertOverlay(voiceItem.Checked && tray.Text.Contains("语音输入已启用"),"Voice input status in tray");
+        preferences.VoiceEnabled=false;
+        RefreshTray();
         CheckMenuLayout((ToolStripDropDownMenu)modeItem.DropDown,previews,8,3,1,0);
         CheckMenuLayout((ToolStripDropDownMenu)sourceItem.DropDown,previews,9,CaptionLanguages.Sources("r2t2-q8").Length,1,0);
         Console.WriteLine("OK  Centred model, tray, mode and language menus with ticks and light chevrons");

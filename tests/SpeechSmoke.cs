@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Speech.AudioFormat;
 using System.Speech.Synthesis;
 using System.Text;
@@ -11,16 +12,17 @@ internal static class SpeechSmoke
 {
     const string Phrase = "Hello everyone. Today we are playing a new game together.";
 
-    internal static short[] MakeClip(string phrase=Phrase,int rate=0)
+    internal static short[] MakeClip(string phrase=Phrase,int rate=0,string language="en")
     {
         using (var ms = new MemoryStream())
         using (var synth = new SpeechSynthesizer())
         {
             synth.SetOutputToAudioStream(ms, new SpeechAudioFormatInfo(16000,
                 AudioBitsPerSample.Sixteen, AudioChannel.Mono));
-            foreach (var voice in synth.GetInstalledVoices())
+            foreach (var voice in synth.GetInstalledVoices().Where(v=>v.Enabled &&
+                v.VoiceInfo.Culture.TwoLetterISOLanguageName==language)
+                .OrderByDescending(v=>language=="zh" && v.VoiceInfo.Culture.Name=="zh-CN"))
             {
-                if (!voice.Enabled || voice.VoiceInfo.Culture.TwoLetterISOLanguageName != "en") continue;
                 synth.SelectVoice(voice.VoiceInfo.Name);
                 synth.Rate=rate;
                 synth.Speak(phrase);
@@ -31,6 +33,7 @@ internal static class SpeechSmoke
                 Buffer.BlockCopy(data, 0, samples, 0, data.Length);
                 return samples;
             }
+            if(language=="zh")return null;
             throw new InvalidOperationException("An installed English System.Speech voice is required.");
         }
     }

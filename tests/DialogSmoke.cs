@@ -135,11 +135,12 @@ internal static class DialogSmoke
     {
         return root.Controls.OfType<T>().Single(c=>c.Text==name || c.AccessibleName==name);
     }
-    static CaptionSettings Open(Preferences p,TranslationModel model,bool canShare=false,bool? login=false)
+    static CaptionSettings Open(Preferences p,TranslationModel model,bool canShare=false,bool? login=false,bool voice=false)
     {
         var dialog=new CaptionSettings(p,model,"r2t2-q8",true,new Rectangle(0,0,1920,1080),1.1f,canShare,login);
         dialog.Location=new Point(-15000,-15000);
         dialog.Opacity=0;
+        if(voice)dialog.ShowVoicePage();
         dialog.Show();
         return dialog;
     }
@@ -296,6 +297,60 @@ internal static class DialogSmoke
             Expect(d.Result.AlwaysOnTop && d.Result.Bilingual,"Sharing keeps enabled overlay options");
         }
     }
+    static void CheckVoice(TranslationModel model,string[] args)
+    {
+        var prefs=new Preferences{Source="ja",Target="ko",ShareAsr=true};
+        Preferences saved;
+        using(var d=Open(prefs,model)){
+            var toggle=Find<CheckBox>(d,"启用语音输入");
+            var mic=Find<ComboBox>(d,"麦克风");
+            var key=Find<ComboBox>(d,"录音快捷键");
+            var replay=Find<ComboBox>(d,"重输上一条");
+            var tab=Find<Button>(d,"语音输入");
+            Expect(!toggle.Visible && mic.Items.Count==0,"No microphone enumeration on the subtitle page");
+            tab.PerformClick();
+            Expect(toggle.Visible && !toggle.Checked && mic.Text=="跟随系统默认" &&
+                key.Text=="Ctrl + Win" && replay.Text=="Ctrl + Alt + V" &&
+                Find<Button>(d,"自动").AccessibleDescription=="已选中","Voice input is opt-in with default shortcuts");
+            var engine=d.Controls.OfType<Label>().Single(c=>c.Text.Contains("R2T2-Q8"));
+            Expect(tab.Right<=engine.Left && key.Right<=replay.Left && mic.Right<=Find<Button>(d,"刷新").Left &&
+                Find<Button>(d,"保存").Bottom<d.ClientSize.Height,"Voice page and header fit without overlap");
+            CheckArrowSurface(mic);CheckArrowSurface(key);CheckArrowSurface(replay);
+            if(args.Length>=6)SavePreview(d,args[5]);
+            toggle.Checked=true;
+            Find<CheckBox>(d,"预加载并常驻听写模型（占用显存或内存）").Checked=true;
+            key.SelectedItem="F8";replay.SelectedItem="关闭";
+            Find<Button>(d,"键盘输入").PerformClick();
+            Find<Button>(d,"后台").PerformClick();
+            d.ShowVoicePage();
+            Expect(toggle.Checked && key.Text=="F8" && replay.Text=="关闭" && !prefs.VoiceEnabled,
+                "Voice edits survive page changes without enabling live recording");
+            Find<Button>(d,"保存").PerformClick();
+            saved=d.Result;
+            Expect(d.DialogResult==DialogResult.OK && saved.VoiceEnabled && saved.VoiceKeepReady && saved.VoiceHotkey=="f8" &&
+                saved.VoiceReplay=="off" && saved.VoiceMethod=="keyboard" && saved.VoiceDevice=="" &&
+                saved.ShareAsr && saved.Source=="ja" && saved.Target=="ko","Save dictation independently of captions");
+        }
+        string missing="测试设备-"+Guid.NewGuid().ToString("N");
+        saved.VoiceDevice=missing;
+        using(var d=Open(saved,model,voice:true)){
+            var mic=Find<ComboBox>(d,"麦克风");
+            Find<Button>(d,"刷新").PerformClick();
+            Expect(mic.Visible && mic.Text.Contains(missing) && mic.Text.Contains("不可用") &&
+                d.Result.VoiceDevice==missing,"Direct open and refresh preserve a disconnected microphone");
+            mic.SelectedIndex=0;
+            Find<CheckBox>(d,"启用语音输入").Checked=false;
+            Find<ComboBox>(d,"录音快捷键").SelectedIndex=1;
+            Find<ComboBox>(d,"重输上一条").SelectedIndex=1;
+            Find<Button>(d,"优先粘贴").PerformClick();
+            Expect(!d.Result.VoiceEnabled && d.Result.VoiceDevice=="" && d.Result.VoiceHotkey=="ctrl-alt-space" &&
+                d.Result.VoiceReplay=="ctrl-shift-f9" && d.Result.VoiceMethod=="paste","Alternate voice controls");
+            Find<Button>(d,"取消").PerformClick();
+            Expect(d.DialogResult==DialogResult.Cancel && saved.VoiceEnabled && saved.VoiceDevice==missing &&
+                saved.VoiceHotkey=="f8" && saved.VoiceReplay=="off" && saved.VoiceMethod=="keyboard",
+                "Cancel preserves the saved microphone, shortcuts and output");
+        }
+    }
     static void MainCore(string[] args)
     {
         string dir=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"));
@@ -305,8 +360,10 @@ internal static class DialogSmoke
             File.WriteAllText(path,"GGUF"+new string(' ',1024));
             var model=TranslationModel.FromFile(path);
             Subtitles.CheckLoginTray();
+            VoiceOutputSmoke.CheckDialog();
             Subtitles.CheckTray(model);
             CheckSharing(model);
+            CheckVoice(model,args);
             using(var d=Open(new Preferences{ShareAsr=true},model,true,true)){
                 Find<Button>(d,"后台").PerformClick();
                 var login=Find<CheckBox>(d,"开机自启动到托盘");

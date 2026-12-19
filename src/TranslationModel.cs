@@ -100,6 +100,10 @@ public sealed class Preferences
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LazyTyperSubtitles", "settings.json");
     static readonly Regex LanguageTag = new Regex(
         @"\A[a-z]{2,3}(?:-[a-z]{4})?(?:-[a-z]{2}|-[0-9]{3})?\z", RegexOptions.CultureInvariant);
+    internal static readonly string[] VoiceHotkeys={"ctrl-win","ctrl-alt-space","f8"};
+    internal static readonly string[] VoiceReplayKeys={"ctrl-alt-v","ctrl-shift-f9","off"};
+    internal static readonly string[] VoiceMethods={"auto","keyboard","paste"};
+    string voiceDevice="",voiceHotkey=VoiceHotkeys[0],voiceReplay=VoiceReplayKeys[0],voiceMethod=VoiceMethods[0];
     string mode = "balanced", filter = "normal", source = "auto", target = "zh";
     int holdMs;
     int sourceFont=15, translationFont=25, transparency=4;
@@ -119,6 +123,19 @@ public sealed class Preferences
     public int WindowHeight {get;set;}
     public string AsrPath {get;set;}
     public bool ShareAsr {get;set;}
+    public bool VoiceEnabled {get;set;}
+    public bool VoiceKeepReady {get;set;}
+    public string VoiceDevice
+    {
+        get { return voiceDevice; }
+        set {
+            voiceDevice = String.IsNullOrWhiteSpace(value) || value.Length>256 || value.Any(Char.IsControl)
+                ? "" : value;
+        }
+    }
+    public string VoiceHotkey { get {return voiceHotkey;} set {voiceHotkey=Choice(value,VoiceHotkeys);} }
+    public string VoiceReplay { get {return voiceReplay;} set {voiceReplay=Choice(value,VoiceReplayKeys);} }
+    public string VoiceMethod { get {return voiceMethod;} set {voiceMethod=Choice(value,VoiceMethods);} }
     // An explicit ASR-only setup is complete even without a translation file.
     // Retain Target so adding a translator later restores the preferred language.
     public bool SpeechOnlySetup {get;set;}
@@ -168,6 +185,11 @@ public sealed class Preferences
     public Preferences Copy() { return (Preferences)MemberwiseClone(); }
 
     static string Normalize(string value) { return (value ?? "").Trim().ToLowerInvariant(); }
+    static string Choice(string value,string[] choices)
+    {
+        string key=Normalize(value);
+        return Array.IndexOf(choices,key)>=0 ? key : choices[0];
+    }
 
     // Keep the selection independent of the languages available in the current model.
     static string Language(string value, string special, string fallback)
@@ -220,6 +242,12 @@ public sealed class Preferences
             object v;
             if (data.TryGetValue("AsrPath", out v)) p.AsrPath = v as string;
             if (data.TryGetValue("ShareAsr", out v) && v is bool) p.ShareAsr = (bool)v;
+            if (data.TryGetValue("VoiceEnabled", out v) && v is bool) p.VoiceEnabled = (bool)v;
+            if (data.TryGetValue("VoiceKeepReady", out v) && v is bool) p.VoiceKeepReady = (bool)v;
+            if (data.TryGetValue("VoiceDevice", out v)) p.VoiceDevice = v as string;
+            if (data.TryGetValue("VoiceHotkey", out v)) p.VoiceHotkey = v as string;
+            if (data.TryGetValue("VoiceReplay", out v)) p.VoiceReplay = v as string;
+            if (data.TryGetValue("VoiceMethod", out v)) p.VoiceMethod = v as string;
             if (data.TryGetValue("SpeechOnlySetup", out v) && v is bool) p.SpeechOnlySetup = (bool)v;
             if (data.TryGetValue("SourceFontSize", out v) && v is int) p.SourceFontSize = (int)v;
             if (data.TryGetValue("TranslationFontSize", out v) && v is int) p.TranslationFontSize = (int)v;

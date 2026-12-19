@@ -18,6 +18,7 @@ internal static class PersonalLexiconSmoke
     {
         string root=Path.Combine(Path.GetTempPath(),"词库 测试 "+Guid.NewGuid().ToString("N"));
         string path=Path.Combine(root,"lexicon.json"),tsv=Path.Combine(root,"测试词条.tsv");
+        string replacements=Path.Combine(root,"text_replacements.txt");
         try{
             var empty=PersonalLexicon.Load(path);
             Check(!empty.ReadError && !empty.Entries.Any() && !Directory.Exists(root) &&
@@ -43,6 +44,12 @@ internal static class PersonalLexiconSmoke
             var imported=PersonalLexicon.Import(tsv).ToList();
             Check(imported.Count==2 && imported[0].Chinese=="河流七号" && imported[1].Original=="七ツ森",
                 "TSV export and import preserve multilingual data and empty optional cells");
+            File.WriteAllText(replacements,"河流七号 -> River7\r\n\nBlue Lake -> BlueLake",Encoding.UTF8);
+            var rules=new PersonalLexicon(PersonalLexicon.Import(replacements),null);
+            Check(CaptionLexicon.ApplyPersonal("河流七号 Blue Lake",rules)=="River7 BlueLake" &&
+                restored.Entries.Count()==2,"Explicit LazyTyper text replacements stay in the draft");
+            File.AppendAllText(replacements,"\n -> NoAlias");
+            Check(Rejected(()=>PersonalLexicon.Import(replacements)),"Reject a missing replacement alias");
             var symbols=new PersonalEntry("=1+1","@River","'中文");
             new PersonalLexicon(new[]{symbols},null).Export(tsv);
             var decoded=PersonalLexicon.Import(tsv).Single();
@@ -72,6 +79,7 @@ internal static class PersonalLexiconSmoke
             Check(damaged.ReadError && damaged.Enabled("f1db") && !damaged.Entries.Any() &&
                 File.ReadAllText(path)=="{broken","Unreadable lexicon leaves the file untouched and the overlay usable");
         }finally{
+            if(File.Exists(replacements))File.Delete(replacements);
             if(File.Exists(tsv))File.Delete(tsv);
             if(File.Exists(path))File.Delete(path);
             if(Directory.Exists(root))Directory.Delete(root);

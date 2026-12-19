@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using IAudioClient = WasapiPcm.IAudioClient;
 
 // Process loopback only. Every stream uses Windows' INCLUDE_TARGET_PROCESS_TREE.
 // Caller supplies the browser parent PID and a short, nonblocking PCM callback.
@@ -14,14 +15,6 @@ public static class ChromeAudio
         public long vtAndReserved;
         public int size;
         public IntPtr data;
-    }
-
-    [StructLayout(LayoutKind.Sequential, Pack=2)]
-    struct Format
-    {
-        public ushort tag, channels;
-        public int rate, bytesPerSecond;
-        public ushort blockAlign, bits, extra;
     }
 
     [ComImport, Guid("72A22D78-CDE4-431D-B8CC-843A71199B6D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -49,8 +42,8 @@ public static class ChromeAudio
             {
                 int status;
                 object client;
-                Check(operation.GetActivateResult(out status, out client));
-                Check(status);
+                WasapiPcm.Check(operation.GetActivateResult(out status, out client));
+                WasapiPcm.Check(status);
                 Signal.TrySetResult(client);
             }
             catch (Exception e) { Signal.TrySetException(e); }
@@ -58,8 +51,70 @@ public static class ChromeAudio
         }
     }
 
+    [DllImport("Mmdevapi.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    static extern int ActivateAudioInterfaceAsync(string path, ref Guid id, ref BlobVariant config,
+        ICompletion handler, out IActivation operation);
+    [DllImport("ole32.dll")] static extern int CoInitializeEx(IntPtr reserved, uint mode);
+    [DllImport("ole32.dll")] static extern void CoUninitialize();
+
+    static IAudioClient Open(int pid, CancellationToken stop)
+    {
+        var config = new BlobVariant { vtAndReserved=65, size=12, data=Marshal.AllocCoTaskMem(12) };
+        IActivation op = null;
+        var completed = new Completion();
+        try
+        {
+            Marshal.Copy(new int[] { 1, pid, 0 }, 0, config.data, 3);
+            Guid iid = typeof(IAudioClient).GUID;
+            WasapiPcm.Check(ActivateAudioInterfaceAsync(@"VAD\Process_Loopback", ref iid, ref config, completed, out op));
+            var result = completed.Signal.Task;
+            int eventId = WaitHandle.WaitAny(new WaitHandle[] { ((IAsyncResult)result).AsyncWaitHandle, stop.WaitHandle }, 6000);
+            if (eventId == 1) return null;
+            if (eventId == WaitHandle.WaitTimeout) throw new TimeoutException("Windows audio activation timed out.");
+            return (IAudioClient)result.GetAwaiter().GetResult();
+        }
+        finally
+        {
+            GC.KeepAlive(completed);
+            Marshal.FreeCoTaskMem(config.data);
+            if (op != null) Marshal.ReleaseComObject(op);
+        }
+    }
+
+    public static void Capture(int pid, Action<short[]> accept, CancellationToken stop)
+    {
+        if (pid <= 0) throw new ArgumentOutOfRangeException("pid");
+        if (accept == null) throw new ArgumentNullException("accept");
+        if (stop.IsCancellationRequested) return;
+        WasapiPcm.Check(CoInitializeEx(IntPtr.Zero, 0));
+        try { CaptureMta(pid, accept, stop); }
+        finally { CoUninitialize(); }
+    }
+
+    static void CaptureMta(int pid, Action<short[]> accept, CancellationToken stop)
+    {
+        using (Process target = Process.GetProcessById(pid))
+        {
+            if (target.Handle == IntPtr.Zero || target.HasExited) throw new InvalidOperationException("Browser not running.");
+            WasapiPcm.Read(() => Open(pid, stop), target, accept, stop);
+        }
+    }
+}
+
+// Each source opens its own client. Keep the event alive until that client
+// has been released on the capture thread.
+internal static class WasapiPcm
+{
+    [StructLayout(LayoutKind.Sequential, Pack=2)]
+    internal struct Format
+    {
+        public ushort tag, channels;
+        public int rate, bytesPerSecond;
+        public ushort blockAlign, bits, extra;
+    }
+
     [ComImport, Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    interface IAudioClient
+    internal interface IAudioClient
     {
         [PreserveSig] int Initialize(int mode, uint flags, long duration, long period, ref Format format, IntPtr session);
         [PreserveSig] int GetBufferSize(out uint size);
@@ -83,74 +138,35 @@ public static class ChromeAudio
         [PreserveSig] int GetNextPacketSize(out int frames);
     }
 
-    [DllImport("Mmdevapi.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
-    static extern int ActivateAudioInterfaceAsync(string path, ref Guid id, ref BlobVariant config,
-        ICompletion handler, out IActivation operation);
-    [DllImport("ole32.dll")] static extern int CoInitializeEx(IntPtr reserved, uint mode);
-    [DllImport("ole32.dll")] static extern void CoUninitialize();
+    internal static void Check(int hr) { if (hr < 0) Marshal.ThrowExceptionForHR(hr, new IntPtr(-1)); }
 
-    static void Check(int hr) { if (hr < 0) Marshal.ThrowExceptionForHR(hr, new IntPtr(-1)); }
-
-    static IAudioClient Open(int pid, CancellationToken stop)
+    internal static void Read(Func<IAudioClient> open, Process target, Action<short[]> accept, CancellationToken stop)
     {
-        var config = new BlobVariant { vtAndReserved=65, size=12, data=Marshal.AllocCoTaskMem(12) };
-        IActivation op = null;
-        var completed = new Completion();
-        try
-        {
-            Marshal.Copy(new int[] { 1, pid, 0 }, 0, config.data, 3);
-            Guid iid = typeof(IAudioClient).GUID;
-            Check(ActivateAudioInterfaceAsync(@"VAD\Process_Loopback", ref iid, ref config, completed, out op));
-            var result = completed.Signal.Task;
-            int eventId = WaitHandle.WaitAny(new WaitHandle[] { ((IAsyncResult)result).AsyncWaitHandle, stop.WaitHandle }, 6000);
-            if (eventId == 1) return null;
-            if (eventId == WaitHandle.WaitTimeout) throw new TimeoutException("Windows audio activation timed out.");
-            return (IAudioClient)result.GetAwaiter().GetResult();
-        }
-        finally
-        {
-            GC.KeepAlive(completed);
-            Marshal.FreeCoTaskMem(config.data);
-            if (op != null) Marshal.ReleaseComObject(op);
-        }
-    }
-
-    public static void Capture(int pid, Action<short[]> accept, CancellationToken stop)
-    {
-        if (pid <= 0) throw new ArgumentOutOfRangeException("pid");
-        if (accept == null) throw new ArgumentNullException("accept");
-        if (stop.IsCancellationRequested) return;
-        Check(CoInitializeEx(IntPtr.Zero, 0));
-        try { CaptureMta(pid, accept, stop); }
-        finally { CoUninitialize(); }
-    }
-
-    static void CaptureMta(int pid, Action<short[]> accept, CancellationToken stop)
-    {
-        using (Process target = Process.GetProcessById(pid))
         using (var ready = new AutoResetEvent(false))
         {
-            if (target.Handle == IntPtr.Zero || target.HasExited) throw new InvalidOperationException("Browser not running.");
-            var client = Open(pid, stop);
+            var client = open();
             if (client == null) return;
             object service = null;
             bool started = false;
             try
             {
+                if (stop.IsCancellationRequested) return;
                 var format = new Format { tag=1, channels=1, rate=16000, bytesPerSecond=32000, blockAlign=2, bits=16 };
-                const uint flags = 0x20000 | 0x40000 | 0x80000000; // Loopback, event callback, PCM conversion
+                uint flags = 0x40000 | 0x80000000; // Event callback, PCM conversion
+                if (target != null) flags |= 0x20000; // Process loopback
                 Check(client.Initialize(0, flags, 0, 0, ref format, IntPtr.Zero));
                 Guid iid = typeof(IAudioCaptureClient).GUID;
                 Check(client.GetService(ref iid, out service));
                 var capture = (IAudioCaptureClient)service;
                 Check(client.SetEventHandle(ready.SafeWaitHandle.DangerousGetHandle()));
+                if (stop.IsCancellationRequested) return;
                 Check(client.Start());
                 started = true;
                 var wait = new WaitHandle[] { stop.WaitHandle, ready };
                 var clock = Stopwatch.StartNew();
                 while (WaitHandle.WaitAny(wait, 300) != 0)
                 {
-                    if (clock.ElapsedMilliseconds >= 500)
+                    if (target != null && clock.ElapsedMilliseconds >= 500)
                     {
                         if (target.HasExited) throw new InvalidOperationException("Browser exited.");
                         clock.Restart();

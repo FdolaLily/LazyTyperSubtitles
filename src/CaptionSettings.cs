@@ -27,8 +27,10 @@ internal sealed partial class CaptionSettings : Form
     readonly float scale;
     readonly Font normal,heading,small;
     const int Header=50;
-    readonly PageTab[] tabs={new PageTab{Text="字幕"},new PageTab{Text="外观"},new PageTab{Text="后台"}};
-    readonly List<Control>[] pages={new List<Control>(),new List<Control>(),new List<Control>()};
+    readonly PageTab[] tabs={new PageTab{Text="字幕"},new PageTab{Text="外观"},new PageTab{Text="后台"},
+        new PageTab{Text="语音输入"}};
+    readonly List<Control>[] pages={new List<Control>(),new List<Control>(),new List<Control>(),new List<Control>()};
+    static readonly int[] PageHeights={370,420,196,420};
     List<Control> building;
     int currentPage;
     internal Preferences Result { get {return values;} }
@@ -81,7 +83,7 @@ internal sealed partial class CaptionSettings : Form
         }
         select(Math.Max(0,Array.IndexOf(ids,current)));
     }
-    void Picker(ComboBox box,string name,string[] languages,string current,int x)
+    void StylePicker(ComboBox box,string name)
     {
         box.AccessibleName=name;
         box.DropDownStyle=ComboBoxStyle.DropDownList;
@@ -95,8 +97,13 @@ internal sealed partial class CaptionSettings : Form
             using(var bg=new SolidBrush(highlighted?Color.FromArgb(40,83,78):Surface))e.Graphics.FillRectangle(bg,e.Bounds);
             var rect=e.Bounds;rect.X+=U(8);rect.Width-=U(9);
             TextRenderer.DrawText(e.Graphics,box.Items[e.Index].ToString(),normal,rect,
-                highlighted?Mint:Ink,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
+                highlighted?Mint:Ink,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix|
+                TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis);
         };
+    }
+    void Picker(ComboBox box,string name,string[] languages,string current,int x)
+    {
+        StylePicker(box,name);
         foreach(string id in languages)box.Items.Add(box==source?SourceName(id):CaptionLanguages.Name(id));
         box.SelectedIndex=Math.Max(0,Array.IndexOf(languages,current));
         Place(box,x,221,217,36);
@@ -121,24 +128,25 @@ internal sealed partial class CaptionSettings : Form
     {
         Check(startAtLogin,"开机自启动到托盘",login==true,24,18,474);
         startAtLogin.Enabled=login.HasValue;
-        Hint(startAtLogin,login.HasValue?"登录 Windows 后在托盘待命。点击“开始听写”才加载模型。":"无法读取当前账户的启动项。");
+        Hint(startAtLogin,login.HasValue?"登录 Windows 后在托盘待命。点击“开始听写”开启字幕，已启用的语音输入可直接按快捷键使用。":"无法读取当前账户的启动项。");
         Check(closeToTray,"关闭时隐藏到托盘",values.CloseToTray,24,62,474);
         Hint(closeToTray,"取消勾选后，点 × 直接退出。也可从托盘菜单选择“退出字幕”。");
         Check(autoSleep,"后台自动休眠（60 秒）",values.AutoSleep,24,106,474);
-        Hint(autoSleep,"隐藏或暂停满 60 秒后停止采集，释放字幕程序的模型显存。");
+        Hint(autoSleep,"字幕隐藏或暂停满 60 秒后停止采集 Chrome 声音并卸载字幕模型。\n语音输入空闲 60 秒后单独卸载听写模型。");
         Check(shareAsr,"优先共用 LazyTyper 听写模型",values.ShareAsr,24,150,474);
         Hint(shareAsr,"同型号时共用听写，流式模式可预览并修订。不可用时自动独立听写。\n翻译模型仍由字幕程序加载。");
     }
 
     void Page(int index)
     {
+        if(index==VoicePage && currentPage!=VoicePage)RefreshMicrophones();
         SuspendLayout();
         currentPage=index;
         for(int i=0;i<tabs.Length;i++){
             foreach(Control item in pages[i])item.Visible=i==index;
             tabs[i].SelectPage(i==index);
         }
-        int bottom=Header+(index==2?196:index==0?370:420);
+        int bottom=Header+PageHeights[index];
         footer.Top=U(bottom);
         save.Top=cancel.Top=U(bottom+15);
         ClientSize=new Size(U(522),U(bottom+66));
@@ -179,11 +187,11 @@ internal sealed partial class CaptionSettings : Form
             int index=i;
             var tab=tabs[i];
             tab.Font=heading;
-            Place(tab,24+72*i,6,64,42);
+            Place(tab,24+54*i,6,i==VoicePage?76:48,42);
             tab.Click+=delegate{Page(index);tab.Focus();};
         }
         var engine=LabelAt((String.IsNullOrWhiteSpace(asr)?"未检测到听写模型":asr.ToUpperInvariant())+
-            "   /   "+(model==null?"仅原文":model.Name),242,15,256,true);
+            "   /   "+(model==null?"仅原文":model.Name),270,15,228,true);
         engine.TextAlign=ContentAlignment.MiddleRight;
         Place(new Panel{BackColor=Surface},24,48,474,1);
         building=pages[0];
@@ -225,6 +233,8 @@ internal sealed partial class CaptionSettings : Form
         building=pages[2];
         BuildBackground(login);
         shareAsr.CheckedChanged+=delegate{values.ShareAsr=shareAsr.Checked;explainMode();};
+        building=pages[VoicePage];
+        BuildVoice();
         building=null;
         footer=Place(new Panel{BackColor=Surface},24,0,474,1);
         save=ActionButton("保存",292,0,100);save.BackColor=Mint;save.ForeColor=Dark;AcceptButton=save;

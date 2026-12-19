@@ -2,36 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Speech.AudioFormat;
-using System.Speech.Synthesis;
 using System.Text;
 using System.Text.RegularExpressions;
 
 class StreamingSmoke
 {
-    // Synthesize straight to memory. Some Windows installations have only an English voice.
-    static short[] MakeChineseClip()
-    {
-        using(var audio=new MemoryStream())
-        using(var synth=new SpeechSynthesizer())
-        {
-            var voice=synth.GetInstalledVoices()
-                .Where(v=>v.Enabled && v.VoiceInfo.Culture.TwoLetterISOLanguageName=="zh")
-                .OrderByDescending(v=>v.VoiceInfo.Culture.Name=="zh-CN").FirstOrDefault();
-            if(voice==null)return null;
-            synth.SetOutputToAudioStream(audio,new SpeechAudioFormatInfo(16000,
-                AudioBitsPerSample.Sixteen,AudioChannel.Mono));
-            synth.SelectVoice(voice.VoiceInfo.Name);
-            synth.Speak("今天天气很好，我们一起去公园散步。");
-            synth.SetOutputToNull();
-            byte[] bytes=audio.ToArray();
-            if(bytes.Length==0 || bytes.Length%2!=0)throw new InvalidDataException("Invalid synthetic Chinese audio.");
-            var pcm=new short[bytes.Length/2];
-            Buffer.BlockCopy(bytes,0,pcm,0,bytes.Length);
-            return pcm;
-        }
-    }
-
     static List<SpeechStep> Detect(short[] audio,bool balanced=false)
     {
         var steps=new List<SpeechStep>();
@@ -133,9 +108,18 @@ class StreamingSmoke
         var files=R2Files.Find();
         if(files==null)throw new InvalidOperationException("Select a downloaded local R2T2 model in LazyTyper.");
         var english=Detect(SpeechSmoke.MakeClip());
-        var chinese=MakeChineseClip();
-        using(var decoder=new R2Decoder(files.Speech,files.Projector))
+        var chinese=SpeechSmoke.MakeClip("今天天气很好，我们一起去公园散步。",0,"zh");
+        using(var decoder=new R2Decoder(files))
         {
+            // Interleave dictation with a pending subtitle. Closing the voice
+            // decoder must leave the shared engine and the preview intact.
+            decoder.Reset("auto");
+            var clip=SpeechSmoke.MakeClip();
+            decoder.Update(clip.Take(clip.Length/2).ToArray(),false);
+            var draft=decoder.Preview;
+            VoiceRecognitionSmoke.Check(chinese);
+            if(decoder.Preview!=draft || !Regex.IsMatch(decoder.Update(clip,true),"(?i)hello.*game"))
+                throw new InvalidOperationException("Voice typing corrupted the subtitle stream.");
             // Exercise the native language-token selection on a deliberately
             // empty window. The VAD normally keeps silence out of this path.
             decoder.Reset("auto");

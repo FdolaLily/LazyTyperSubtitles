@@ -292,7 +292,7 @@ public sealed partial class CaptionService {
                             try{
                                 if(!recovery.Handoff)update("正在准备 R2T2 流式听写…","",false);
                                 LatencyProbe.Note("r2_load",null,0);
-                                stream=new R2Decoder(files.Speech,files.Projector);
+                                stream=new R2Decoder(files);
                                 loadedKey=key;
                                 stream.Update(new short[6400],false);
                                 stream.Reset();

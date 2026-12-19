@@ -36,9 +36,28 @@ internal sealed class RacingContext
 // from the start of the utterance and calls Reset() at the next boundary.
 public sealed class R2Decoder : IDisposable
 {
-    readonly object gate = new object();
-    readonly LocalQwen lm;
-    readonly R2Encoder encoder;
+    // Every R2Continue starts by clearing native memory and prefilling the
+    // complete prompt. Serialize a whole update, but keep each stream's text,
+    // language and vocabulary on its own decoder, including across Reset.
+    sealed class Backend
+    {
+        internal readonly LocalQwen Model;
+        internal readonly R2Encoder Encoder;
+        internal readonly string Revision;
+        internal int Users;
+        internal Backend(string model,string projector,string revision)
+        {
+            Revision=revision;
+            Model=new LocalQwen(model,true);
+            try { Encoder=Model.CreateR2Encoder(projector); }
+            catch { Model.Dispose(); throw; }
+        }
+    }
+    static readonly object cacheLock=new object();
+    static Backend current;
+    readonly Backend gate;
+    LocalQwen lm {get{return gate.Model;}}
+    string englishNames="",japaneseNames="";
     int previousLength;
     bool disposed, finished, balancedEnglish, streamEnglish, racing, preferEnglish=true;
     int kanaCheckSamples;
@@ -50,9 +69,17 @@ public sealed class R2Decoder : IDisposable
 
     public R2Decoder(string modelPath, string mmprojPath)
     {
-        lm = new LocalQwen(modelPath, true);
-        try { encoder = lm.CreateR2Encoder(mmprojPath); }
-        catch { lm.Dispose(); throw; }
+        gate=new Backend(modelPath,mmprojPath,null){Users=1};
+    }
+
+    internal R2Decoder(R2Files files)
+    {
+        lock(cacheLock){
+            if(current==null || current.Revision!=files.Revision)
+                current=new Backend(files.Speech,files.Projector,files.Revision);
+            gate=current;
+            gate.Users++;
+        }
     }
 
     public string Update(short[] accumulated16kMonoPcm, bool final)
@@ -76,7 +103,9 @@ public sealed class R2Decoder : IDisposable
             if (n > previousLength || (final && !finished && n>0 &&
                 ((preview.Length==0 && (preferEnglish || retryCode!=null)) || CaptionLanguages.MixedJapanese(preview))))
             {
-                float[] features = encoder.Encode(accumulated16kMonoPcm);
+                lm.EnglishNames=englishNames;
+                lm.JapaneseNames=japaneseNames;
+                float[] features = gate.Encoder.Encode(accumulated16kMonoPcm);
                 if (features.Length > 0)
                 {
                     string hypothesis;
@@ -176,8 +205,8 @@ public sealed class R2Decoder : IDisposable
             balancedEnglish=mode=="balanced" && (source=="en" || source=="auto");
             streamEnglish=mode=="stream" && (source=="en" || source=="auto");
             racing=(balancedEnglish || streamEnglish) && raceContext;
-            lm.EnglishNames=lexicon==null?"":lexicon.HotWords(false);
-            lm.JapaneseNames=lexicon==null?"":lexicon.HotWords(true);
+            englishNames=lexicon==null?"":lexicon.HotWords(false);
+            japaneseNames=lexicon==null?"":lexicon.HotWords(true);
             kanaCheckSamples=0;
             AcceptedJapanese=false;
             previousLength = 0;
@@ -192,7 +221,11 @@ public sealed class R2Decoder : IDisposable
         {
             if (disposed) return;
             disposed = true;
-            try { encoder.Dispose(); } finally { lm.Dispose(); }
+            lock(cacheLock){
+                if(--gate.Users!=0)return;
+                if(current==gate)current=null;
+                try { gate.Encoder.Dispose(); } finally { lm.Dispose(); }
+            }
         }
     }
 }
