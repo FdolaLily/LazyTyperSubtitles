@@ -2,6 +2,10 @@
 
 在 Windows 11 x64 上为 Chrome 播放的声音生成原文或双语悬浮字幕。通过 WASAPI 采集 Chrome 进程树音频，在本机进行人声检测、听写和翻译。支持独立运行，也可在源码构建版中沿用已有的 LazyTyper 本地模型。
 
+**[下载安装版 EXE（推荐）](https://github.com/FdolaLily/LazyTyperSubtitles/releases/latest/download/LazyTyperSubtitles-Setup.exe)** · [下载便携版 ZIP](https://github.com/FdolaLily/LazyTyperSubtitles/releases/latest/download/LazyTyperSubtitles-Win64.zip) · [查看版本说明和校验值](https://github.com/FdolaLily/LazyTyperSubtitles/releases/latest)
+
+安装版与便携版任选其一。首次启动可在程序内下载推荐模型（约 4.92 GB），也可以导入本地模型。
+
 ## 在新电脑上开始使用
 
 1. **安装版**　运行 `LazyTyperSubtitles-Setup.exe`，点“安装并打开”。默认创建桌面快捷方式，安装到 `%LOCALAPPDATA%\Programs\LazyTyperSubtitles`。升级前从托盘退出字幕，重新运行安装程序即可保留模型和设置。
