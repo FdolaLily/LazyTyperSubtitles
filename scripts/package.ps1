@@ -33,4 +33,30 @@ $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $manifest = Join-Path $root 'installer\app.manifest'
 & $csc /nologo /target:winexe /langversion:5 /platform:x64 /optimize+ /codepage:65001 /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /r:System.Drawing.dll /r:Microsoft.CSharp.dll "/out:$setup" "/resource:$zip,payload.zip" "/win32manifest:$manifest" (Join-Path $root 'installer\Setup.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Failed to build installer.' }
-Get-Item -LiteralPath $zip,$setup | Select-Object FullName,Length
+
+# The setup program must distribute the exact ZIP offered for direct download.
+$payload = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($setup)).GetManifestResourceStream('payload.zip')
+if (!$payload) { throw 'Missing installer payload.' }
+try {
+    if ((Get-FileHash -InputStream $payload -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash) {
+        throw 'Installer payload differs from the portable ZIP.'
+    }
+} finally { $payload.Dispose() }
+
+$archive = [IO.Compression.ZipFile]::OpenRead($zip)
+try {
+    $expected = @('LazyTyper中文字幕.exe','使用说明.txt','portable.flag','models/asr/','models/translation/')
+    $expected += @($files | ForEach-Object { 'engine/' + [IO.Path]::GetFileName($_) })
+    if (Compare-Object -ReferenceObject $expected -DifferenceObject $archive.Entries.FullName -CaseSensitive) {
+        throw 'Missing or unexpected file in the portable ZIP.'
+    }
+} finally { $archive.Dispose() }
+
+# Use LF and no BOM so sha256sum can validate the same file on Linux.
+$checksums = Join-Path $OutputDirectory 'SHA256SUMS.txt'
+$lines = foreach ($path in $setup,$zip) {
+    $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$hash  $([IO.Path]::GetFileName($path))"
+}
+[IO.File]::WriteAllText($checksums, ($lines -join "`n") + "`n", [Text.Encoding]::ASCII)
+Get-Item -LiteralPath $setup,$zip,$checksums | Select-Object FullName,Length

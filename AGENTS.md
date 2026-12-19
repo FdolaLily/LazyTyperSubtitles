@@ -42,6 +42,7 @@
 
 ## 发布和交付
 
+- 自动发布入口为 `.github/workflows/release.yml`。推送 `v1.2.3` 一类标签发布正式版，`v1.2.3-rc.1` 一类标签发布预发布版。验证工作流时优先手动运行，仅生成测试包。保留安装版和 ZIP 的固定文件名，确保 README 的下载链接可用。
 - `.\scripts\package.ps1` 会重新构建，在 `bin\Packages\` 生成安装程序和便携 ZIP。维护打包白名单，保留引擎、Silero VAD、许可证、使用说明和独立模式标记。升级安装应保留模型和偏好。
 - 变更原生引擎时同步核对 `scripts\restore-engine.ps1`、`LazyTyperSubtitles.csproj`、原生绑定结构和 `vendor\engine\` 许可。发布前检查空目录首次启动、已有模型导入及中文和空格路径下的迁移。
 - 用户可见行为变化时同步更新 README 和随包说明。提交前检查 `git diff --cached --check` 和暂存文件范围。交付时说明实际验证、跳过项及原因，区分源码提交、打包和本机程序更新。

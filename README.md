@@ -66,7 +66,7 @@
 .\scripts\package.ps1
 ```
 
-构建输出在 `bin\Release`。打包脚本会重新构建并将安装包和便携 ZIP 输出到 `bin\Packages`，可用 `-OutputDirectory` 指定其他目录。仅打包白名单文件，不附带模型权重、个人配置或测试日志。
+构建输出在 `bin\Release`。打包脚本会重新构建并将安装包、便携 ZIP 和 `SHA256SUMS.txt` 输出到 `bin\Packages`，可用 `-OutputDirectory` 指定其他目录。仅打包白名单文件，不附带模型权重、个人配置或测试日志。
 
 引擎 DLL 不进入 Git。首次构建从 [llama.cpp b13494](https://github.com/ggml-org/llama.cpp/releases/tag/b13494) 和 [Microsoft.ML.OnnxRuntime 1.32.0](https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime/1.32.0) 获取原生库，检查归档和各 DLL 的 SHA-256。离线构建前可先用本地归档填充缓存。
 
@@ -74,6 +74,21 @@
 .\scripts\restore-engine.ps1 -ArchivePath 'D:\packages\llama-b13494-bin-win-vulkan-x64.zip' -OnnxArchivePath 'D:\packages\microsoft.ml.onnxruntime.1.32.0.nupkg'
 .\scripts\package.ps1
 ```
+
+## 通过 GitHub Actions 发布
+
+[Windows Release](https://github.com/FdolaLily/LazyTyperSubtitles/actions/workflows/release.yml) 在版本标签推送到 GitHub 时运行。先确认当前提交就是准备发布的版本。从仓库根目录执行以下命令，将示例版本号换成尚未使用的版本。
+
+```powershell
+git push origin main
+git tag -a v1.0.1 -m "发布 v1.0.1"
+git push origin refs/tags/v1.0.1
+```
+
+- `v1.0.1` 一类的 `v主版本.次版本.修订号` 发布为正式版。带后缀的 `v1.1.0-rc.1` 发布为预发布版，首页的下载链接继续指向最新正式版。
+- Windows 运行器会执行六组离线检查，编译并验证安装包、便携 ZIP 和 `SHA256SUMS.txt`。通过后发布到对应标签的 Release，附下载链接和自动生成的更新说明。无需额外配置个人令牌或提供模型文件。
+- 仅想试打包时，在 Actions 的 **Windows Release** 页面选择 **Run workflow**。手动运行只生成保留 7 天的 `LazyTyperSubtitles-Windows-x64` 构建产物。普通分支推送和仅在本地创建标签都不会发布。
+- 临时网络故障可在 Actions 中重试失败任务。若已有同名公开版本，流程会保留原有附件。若存在未发布的草稿，请先检查草稿。已发布版本的修复请使用新标签。
 
 ## 测试
 
