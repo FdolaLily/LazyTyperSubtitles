@@ -17,6 +17,8 @@
 *.part
 *.partial
 settings.json
+lexicon.json
+lexicons.sqlite3*
 *.log
 *.tmp
 *.cache

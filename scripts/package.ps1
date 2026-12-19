@@ -45,6 +45,9 @@ try {
 
 $archive = [IO.Compression.ZipFile]::OpenRead($zip)
 try {
+    if ($archive.Entries.FullName -match '(?:^|/)(?:lexicons?\.|.*\.tsv(?:\.gz)?$|.*\.sqlite3)') {
+        throw 'Unexpected dictionary or user data in the portable ZIP.'
+    }
     $expected = @('LazyTyper中文字幕.exe','使用说明.txt','portable.flag','models/asr/','models/translation/')
     $expected += @($files | ForEach-Object { 'engine/' + [IO.Path]::GetFileName($_) })
     if (Compare-Object -ReferenceObject $expected -DifferenceObject $archive.Entries.FullName -CaseSensitive) {

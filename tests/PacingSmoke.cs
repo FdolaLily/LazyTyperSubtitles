@@ -582,22 +582,33 @@ public sealed partial class CaptionService
         var last=new TranslationState();
         var shown=new List<string>();
         service.Present=(text,raw,step)=>shown.Add(text);
-        foreach(var phrase in new CaptionPhrases().Read(new SpeechStep(),"Go now. Stay","en",true,"Go now. Stay safe"))
-            service.RenderPhrase(phrase,null,p,last,"English");
-        check(shown.SequenceEqual(new[]{"Go now.","Stay safe"}),"new stream draft need not wait for the balanced interval");
-        shown.Clear();last=new TranslationState();
-        var open=new CaptionPhrases();
-        foreach(var phrase in open.Read(new SpeechStep(),"Take the next exit","en",true,"Take the next exit. Turn left"))
-            service.RenderPhrase(phrase,null,p,last,"English");
-        check(!open.HasParts && shown.Single()=="Take the next exit.","a draft cannot translate across a pending boundary");
-        foreach(var phrase in open.Read(new SpeechStep{Final=true},"Take the next exit. Turn right.","en",true))
-            service.RenderPhrase(phrase,null,p,last,"English");
-        check(shown.Last()=="Turn right.","a later word can still change before commitment");
-        string longLine="The team is ready in the pit lane and the drivers are preparing for the final lap of the race. "+
-            "The driver on the inside is moving up behind Max Verstappen but there is no room to pass before the corner.";
-        service.RenderPhrase(new CaptionPhrases.Phrase{Text=longLine,Step=new SpeechStep{Final=true}},
-            null,p,new TranslationState(),null);
-        check(shown.Last()==longLine,"full shared source-only final keeps the last words of a long window");
+        using(var lexicon=new CaptionLexicon()){
+            lexicon.Begin(0,false,new PersonalLexicon(new PersonalEntry[0],null));
+            foreach(var phrase in new CaptionPhrases().Read(new SpeechStep(),"Go now. Stay","en",true,"Go now. Stay safe"))
+                service.RenderPhrase(phrase,null,p,last,"English",lexicon);
+            check(shown.SequenceEqual(new[]{"Go now.","Stay safe"}),"new stream draft need not wait for the balanced interval");
+            shown.Clear();last=new TranslationState();
+            var open=new CaptionPhrases();
+            foreach(var phrase in open.Read(new SpeechStep(),"Take the next exit","en",true,"Take the next exit. Turn left"))
+                service.RenderPhrase(phrase,null,p,last,"English",lexicon);
+            check(!open.HasParts && shown.Single()=="Take the next exit.","a draft cannot translate across a pending boundary");
+            foreach(var phrase in open.Read(new SpeechStep{Final=true},"Take the next exit. Turn right.","en",true))
+                service.RenderPhrase(phrase,null,p,last,"English",lexicon);
+            check(shown.Last()=="Turn right.","a later word can still change before commitment");
+            string longLine="The team is ready in the pit lane and the drivers are preparing for the final lap of the race. "+
+                "The driver on the inside is moving up behind Max Verstappen but there is no room to pass before the corner.";
+            service.RenderPhrase(new CaptionPhrases.Phrase{Text=longLine,Step=new SpeechStep{Final=true}},
+                null,p,new TranslationState(),null,lexicon);
+            check(shown.Last()==longLine,"full shared source-only final keeps the last words of a long window");
+            lexicon.Begin(1,false,new PersonalLexicon(new[]{new PersonalEntry("River seven","River7","七号河")},null));
+            service.RenderPhrase(new CaptionPhrases.Phrase{Text="River seven!",Step=new SpeechStep{Final=true}},
+                null,p,new TranslationState(),null,lexicon);
+            check(shown.Last()=="River7!","personal correction can change length after splitting");
+            p.Target="zh";
+            service.RenderPhrase(new CaptionPhrases.Phrase{Text="River seven!",Step=new SpeechStep{Final=true}},
+                null,p,new TranslationState(),null,lexicon);
+            check(shown.Last()=="七号河!","whole name with punctuation uses the personal translation");
+        }
         const string mixed="ねえ、你的行李还在这里。";
         const string translated="喂，你的行李还在这里。";
         p.Target="zh";

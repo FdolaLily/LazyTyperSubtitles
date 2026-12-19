@@ -28,11 +28,19 @@ public sealed partial class CaptionService {
         if(Array.IndexOf(targets,p.Target)<0)p.Target=Array.IndexOf(targets,"zh")>=0?"zh":"original";
         return p;
     }
-    internal static string Translate(LocalQwen translator, string text, Preferences p,string source){
+    internal static string Translate(LocalQwen translator, string text, Preferences p,string source,CaptionLexicon.Line line=null){
         if(p.Target=="original")return text;
+        bool named=line!=null && line.Terms.Count>0 && (p.Target=="zh" || p.Target=="zh-Hant");
+        string title;
+        if(named){
+            if(line.Terms.TryGetValue(text,out title))return LocalQwen.ChineseScript(title,p.Target);
+            string core=text.TrimEnd('。','！','？','.','!','?');
+            if(line.Terms.TryGetValue(core,out title))return LocalQwen.ChineseScript(title,p.Target)+text.Substring(core.Length);
+        }
         if(source==p.Target || (source=="zh" && p.Target=="zh-Hant") || (source=="zh-Hant" && p.Target=="zh"))
             return LocalQwen.ChineseScript(text,p.Target);
-        return SpeechCleanup.Result(translator.Translate(text,source,p.Target,p.Filter),p.Target,p.Filter);
+        string result=SpeechCleanup.Result(translator.Translate(text,source,p.Target,p.Filter,named?line.Glossary():""),p.Target,p.Filter);
+        return named?line.Translated(result,p.Target):result;
     }
     void SendCaption(string main,string source,Preferences p,SpeechStep step){
         if(!Active(step.Epoch))return;
@@ -344,6 +352,7 @@ public sealed partial class CaptionService {
         recovery.Defer(StreamSegments.Now);
     }
     void CaptureSession(int pid,int epoch,LocalQwen translator,string revision,Preferences p,string asr,bool sharing){
+        using(var lexicon=new CaptionLexicon())
         using(var speech=new LazySpeech(sharing?asr:null))
         using(var cancel=CancellationTokenSource.CreateLinkedTokenSource(exit.Token))
         using(var queue=new BlockingCollection<short[]>(p.Mode=="stream"?3:2)){
@@ -387,10 +396,11 @@ public sealed partial class CaptionService {
                     if(sharing && !CanShare(asr))return;
                     if(sharing && r2!=null && r2.Stalled){SharedUnavailable(epoch);return;}
                     if(text.Length==0)continue;
+                    lexicon.Begin(StreamSegments.Now,false,PersonalLexicon.Current);
                     var last=new TranslationState();
                     string source=CaptionLanguages.PhraseSource(p.Source,null,text);
                     foreach(var phrase in new CaptionPhrases().Read(step,text,source,p.Mode!="sentence"))
-                        RenderPhrase(phrase,translator,p,last,null);
+                        RenderPhrase(phrase,translator,p,last,null,lexicon);
                 }
             }finally{
                 current=null;

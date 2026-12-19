@@ -179,13 +179,17 @@ internal static class ModelDownloads
         }
     }
 
-    static void Fetch(string url,long offset,CancellationToken stop,ReadResponse read)
+    internal static void ConfigureHttps()
     {
         // Framework's inbox csc.exe can produce a process defaulting to TLS 1.0
         // even on current Windows. Keep OS defaults when already enabled.
         if(ServicePointManager.SecurityProtocol!=SecurityProtocolType.SystemDefault &&
            (ServicePointManager.SecurityProtocol & SecurityProtocolType.Tls12)==0)
             ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
+    }
+    static void Fetch(string url,long offset,CancellationToken stop,ReadResponse read)
+    {
+        ConfigureHttps();
         var uri=new Uri(url);
         // Follow HTTPS redirects explicitly so Range survives the signed CDN hop.
         for(int redirect=0;redirect<=5;redirect++)

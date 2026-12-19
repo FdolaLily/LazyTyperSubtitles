@@ -93,7 +93,10 @@ public sealed class R2Decoder : IDisposable
                     bool probe=(sustained || supplemental) && streamEnglish && !preferEnglish && !racing &&
                         detecting && stable.Length==0 && n>=20800 &&
                         (kanaCheckSamples==0 || (kanaCheckSamples<40000 && n>=48000));
-                    string committed = lm.R2Continue(features, stable, final, ref language, out hypothesis,reserve,racing,false,probe);
+                    // Only the main pass with an established language may use
+                    // names. Retries must assess the audio on their own.
+                    string committed = lm.R2Continue(features, stable, final, ref language, out hypothesis,reserve,racing,
+                        probe:probe,useNames:!detecting);
                     if(probe && lm.JapaneseAlternative && (language=="" || language=="English") &&
                         !CaptionLanguages.ClearJapanese(hypothesis)){
                         kanaCheckSamples=n;
@@ -163,7 +166,7 @@ public sealed class R2Decoder : IDisposable
 
     public void Reset() { Reset("en"); }
     public void Reset(string source) { Reset(source,"stream",false); }
-    internal void Reset(string source,string mode,bool raceContext)
+    internal void Reset(string source,string mode,bool raceContext,CaptionLexicon lexicon=null)
     {
         lock (gate)
         {
@@ -173,6 +176,8 @@ public sealed class R2Decoder : IDisposable
             balancedEnglish=mode=="balanced" && (source=="en" || source=="auto");
             streamEnglish=mode=="stream" && (source=="en" || source=="auto");
             racing=(balancedEnglish || streamEnglish) && raceContext;
+            lm.EnglishNames=lexicon==null?"":lexicon.HotWords(false);
+            lm.JapaneseNames=lexicon==null?"":lexicon.HotWords(true);
             kanaCheckSamples=0;
             AcceptedJapanese=false;
             previousLength = 0;
@@ -199,6 +204,7 @@ public sealed partial class LocalQwen
     const string AfterAudio = "<|audio_end|><|im_end|>\n<|im_start|>assistant\n";
 
     internal R2Encoder CreateR2Encoder(string path) { return new R2Encoder(model, path); }
+    internal string EnglishNames="",JapaneseNames="";
 
     // Auto ASR can return plain text or several language labels ahead of
     // one transcript. Only a single clear label may seed the next prefix.
@@ -307,17 +313,31 @@ public sealed partial class LocalQwen
         return best;
     }
 
-    internal string R2Continue(float[] features, string stable, bool final, ref string language, out string hypothesis,int reserve,bool racing,bool selectLanguage=false,bool probe=false)
+    int[] R2Opening(string vocabulary)
+    {
+        return R2Tokens("<|im_start|>system\n"+vocabulary+"<|im_end|>\n<|im_start|>user\n<|audio_start|>",true,true);
+    }
+
+    internal string R2Continue(float[] features, string stable, bool final, ref string language, out string hypothesis,
+        int reserve,bool racing,bool selectLanguage=false,bool probe=false,bool useNames=false)
     {
         JapaneseAlternative=false;
         int dim = llama_model_n_embd_inp(model);
         if (dim <= 0 || features.Length % dim != 0) throw new InvalidDataException("R2T2 embedding size mismatch.");
         int rows = features.Length / dim;
+        string names=!useNames || selectLanguage || probe?"":language=="English"?EnglishNames:language=="Japanese"?JapaneseNames:"";
         string vocabulary=racing && language=="English" ? RaceVocabulary : "";
-        int[] beginning = R2Tokens("<|im_start|>system\n"+vocabulary+"<|im_end|>\n<|im_start|>user\n<|audio_start|>",true,true);
+        string opening=vocabulary;
+        if(names.Length!=0)opening=vocabulary.Length==0?"Hot words list: ["+names+"]":
+            vocabulary.Substring(0,vocabulary.Length-1)+", "+names+"]";
+        int[] beginning = R2Opening(opening);
         string hint = selectLanguage ? "language" : String.IsNullOrEmpty(language) ? "" : "language "+language+"<asr_text>";
         int[] tail = R2Tokens(AfterAudio + hint + stable, false, true);
-        if (rows < 1 || rows > BatchSize || rows + beginning.Length + tail.Length + MaxResponse > 1024)
+        // Leave room for all stable tokens, audio and the normal response.
+        // Dropping optional names never requires another encoder/model pass.
+        int available=1024-rows-tail.Length-MaxResponse;
+        if(names.Length!=0 && beginning.Length>available)beginning=R2Opening(vocabulary);
+        if (rows < 1 || rows > BatchSize || beginning.Length > available)
             throw new InvalidOperationException("R2T2 needs a new speech boundary.");
 
         // The encoder is bidirectional. Re-prefill the changed acoustic context,

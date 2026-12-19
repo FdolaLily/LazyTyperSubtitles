@@ -96,7 +96,7 @@ public sealed class TranslationModel
 public sealed class Preferences
 {
     static readonly string Root=AppDomain.CurrentDomain.BaseDirectory;
-    static readonly string Config = ModelSources.Portable?Path.Combine(Root,"settings.json"):Path.Combine(
+    internal static readonly string Config = ModelSources.Portable?Path.Combine(Root,"settings.json"):Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LazyTyperSubtitles", "settings.json");
     static readonly Regex LanguageTag = new Regex(
         @"\A[a-z]{2,3}(?:-[a-z]{4})?(?:-[a-z]{2}|-[0-9]{3})?\z", RegexOptions.CultureInvariant);

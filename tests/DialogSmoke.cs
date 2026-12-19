@@ -120,7 +120,8 @@ sealed partial class Subtitles
         return !shortcuts.Items.Contains(showItem) || !shortcuts.Items.Contains(playItem) ||
             !shortcuts.Items.Contains(pauseItem) || playItem.Text!="开始听写" || pauseItem.Text!="暂停听写" ||
             !shortcuts.Items.Contains(sourceItem) || sourceItem.Text!="原声语言" ||
-            !shortcuts.Items.Contains(pinItem) || !Controls.Contains(settings);
+            !shortcuts.Items.Contains(pinItem) || !Controls.Contains(settings) ||
+            !shortcuts.Items.OfType<ToolStripMenuItem>().Any(i=>i.Text=="词库管理");
     }
 }
 internal static class DialogSmoke

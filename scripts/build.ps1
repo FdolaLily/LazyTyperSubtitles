@@ -27,7 +27,10 @@ $options = @(
     '/nologo', '/noconfig', '/target:winexe', '/platform:x64', '/langversion:5',
     '/codepage:65001', '/warn:4', "/out:$exe",
     '/reference:System.dll', '/reference:System.Core.dll', '/reference:System.Drawing.dll',
-    '/reference:System.Windows.Forms.dll', '/reference:System.Web.Extensions.dll'
+    '/reference:System.Windows.Forms.dll', '/reference:System.Web.Extensions.dll',
+    '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll',
+    "/resource:$root\vendor\lexicons\english-notices.txt,english-notices.txt",
+    "/resource:$root\vendor\lexicons\names-notices.txt,names-notices.txt"
 )
 if ($Configuration -eq 'Debug') {
     $options += '/debug:full', '/optimize-', '/define:DEBUG;TRACE'

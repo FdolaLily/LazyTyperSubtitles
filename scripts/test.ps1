@@ -13,7 +13,10 @@ $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $out = Join-Path $root 'bin\Tests'
 $src = @(Get-ChildItem -LiteralPath (Join-Path $root 'src') -File -Filter '*.cs' | Select-Object -ExpandProperty FullName)
 $options = @('/nologo','/target:exe','/platform:x64','/codepage:65001','/optimize+','/langversion:5',
-    '/r:System.Web.Extensions.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll')
+    '/r:System.Web.Extensions.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll',
+    '/r:System.IO.Compression.dll','/r:System.IO.Compression.FileSystem.dll',
+    "/resource:$root\vendor\lexicons\english-notices.txt,english-notices.txt",
+    "/resource:$root\vendor\lexicons\names-notices.txt,names-notices.txt")
 
 function Get-SpeechReference {
     $speech = Get-ChildItem -LiteralPath "$env:WINDIR\Microsoft.NET\assembly\GAC_MSIL\System.Speech" -Filter 'System.Speech.dll' -File -Recurse | Select-Object -First 1
@@ -23,6 +26,10 @@ function Get-SpeechReference {
 
 function Invoke-CaptionCheck([string] $Name, [string[]] $Arguments, [string] $Exe = (Join-Path $out "$Name.exe")) {
     $test = @(Join-Path $root "tests\$Name.cs")
+    if ($Name -eq 'LexiconSmoke') {
+        $test += (Join-Path $root 'tests\EnglishLexiconSourceSmoke.cs')
+        $test += (Join-Path $root 'tests\NamesLexiconSmoke.cs')
+    }
     if ($Name -eq 'PacingSmoke') {
         $test += (Join-Path $root 'tests\SongGateSmoke.cs')
         $test += (Join-Path $root 'tests\SessionSmoke.cs')
@@ -60,6 +67,8 @@ if ($PSBoundParameters.ContainsKey('PortableDirectory')) {
 }
 
 [void][IO.Directory]::CreateDirectory($out)
+Invoke-CaptionCheck 'LexiconSmoke'
+Invoke-CaptionCheck 'PersonalLexiconSmoke'
 Invoke-CaptionCheck 'SettingsSmoke'
 Invoke-CaptionCheck 'CleanupSmoke'
 Invoke-CaptionCheck 'PacingSmoke'
@@ -67,6 +76,7 @@ Invoke-CaptionCheck 'LanguageSmoke'
 Invoke-CaptionCheck 'ModelSourcesSmoke'
 Invoke-CaptionCheck 'DownloadSmoke'
 if ($Dialog) {
+    Invoke-CaptionCheck 'LexiconDialogSmoke'
     Invoke-CaptionCheck 'DialogSmoke'
     Invoke-CaptionCheck 'OverlaySmoke'
     Invoke-CaptionCheck 'SetupSmoke'

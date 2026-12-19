@@ -188,7 +188,7 @@ internal sealed partial class CaptionSettings
         }
     }
 
-    sealed class SettingCheck : CheckBox
+    internal sealed class SettingCheck : CheckBox
     {
         bool hot;
         protected override void OnMouseEnter(EventArgs e){hot=true;Invalidate();base.OnMouseEnter(e);}

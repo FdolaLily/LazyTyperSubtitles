@@ -57,6 +57,14 @@ class TranslationSmoke
                         throw new InvalidOperationException("Expected a concise negative answer without fillers.");
                     if (pass == 1)
                     {
+                        using(var lexicon=new CaptionLexicon()){
+                            lexicon.Begin(0,false,new PersonalLexicon(new[]{new PersonalEntry("River Seven","River7","七号河")},null));
+                            var named=lexicon.Apply("I didn't go to River Seven.","en",true);
+                            string result=CaptionService.Translate(model,named.Text,new Preferences{Target="zh",Filter="normal"},"en",named);
+                            Console.WriteLine("Personal term in a negative sentence -> {0}",result);
+                            if(!result.Contains("七号河") || !Regex.IsMatch(result,"没|未|不") || result.Contains("术语表"))
+                                throw new InvalidOperationException("Lost a personal translation or negation.");
+                        }
                         if (model.Translate(line,"en","original","off") != line || model.Translate(line,"en","en","normal") != line)
                             throw new InvalidOperationException("Original text changed in pass-through mode.");
                         VerifyLanguage(model, "请打开车门。", "zh", "zh-Hant", "normal", "請打開車門");

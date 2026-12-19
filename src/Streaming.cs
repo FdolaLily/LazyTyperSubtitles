@@ -159,6 +159,7 @@ public sealed partial class CaptionService
 
     void StreamSession(int pid,int epoch,R2Decoder recognizer,LocalQwen translator,R2Files model,Preferences p,LazySpeech shared=null)
     {
+        using(var lexicon=new CaptionLexicon())
         using(var gate=OpenGate())
         using(var stop=CancellationTokenSource.CreateLinkedTokenSource(exit.Token))
         using(var steps=new BlockingCollection<SpeechStep>(16))
@@ -222,7 +223,8 @@ public sealed partial class CaptionService
                     else if(!step.Final && steps.Count>0 && StreamSegments.Now-step.Captured>225)continue;
                     if(segment!=step.Segment){
                         racing=race.Begin(step.Start);
-                        if(recognizer!=null)recognizer.Reset(p.Source,p.Mode,racing);
+                        lexicon.Begin(step.Start,racing,PersonalLexicon.Current);
+                        if(recognizer!=null)recognizer.Reset(p.Source,p.Mode,racing,lexicon);
                         segment=step.Segment;
                         phrases=new CaptionPhrases();last=new TranslationState();
                     }
@@ -247,7 +249,7 @@ public sealed partial class CaptionService
                             text=RacingContext.DriverName(text,racing);
                         }
                         if(text.Length>0)LatencyProbe.Note("words",step,text.Length);
-                        RenderPhrase(new CaptionPhrases.Phrase{Step=step,Text=text},translator,p,last,null);
+                        RenderPhrase(new CaptionPhrases.Phrase{Step=step,Text=text},translator,p,last,null,lexicon);
                         continue;
                     }
                     string retry=p.Source=="auto" ? recent.Hint(step) : null;
@@ -289,7 +291,7 @@ public sealed partial class CaptionService
                             if(steps.Any(s=>s.Final) ||
                                 (now-step.Captured>225 && last.Text.Length!=0 && now-last.Updated<800))continue;
                         }
-                        RenderPhrase(phrase,translator,p,last,detected);
+                        RenderPhrase(phrase,translator,p,last,detected,lexicon);
                     }
                 }
             }
@@ -308,7 +310,8 @@ public sealed partial class CaptionService
         internal int Part;
     }
 
-    void RenderPhrase(CaptionPhrases.Phrase phrase,LocalQwen translator,Preferences p,TranslationState last,string detected)
+    void RenderPhrase(CaptionPhrases.Phrase phrase,LocalQwen translator,Preferences p,TranslationState last,string detected,
+        CaptionLexicon lexicon)
     {
         var step=phrase.Step;
         if(!Active(step.Epoch))return;
@@ -332,6 +335,9 @@ public sealed partial class CaptionService
             return;
         }
         if(text!=input)LatencyProbe.Note("cleaned",step,text.Length);
+        var line=lexicon.Apply(text,source,step.Complete);
+        if(text!=line.Text)LatencyProbe.Note("lexicon_corrected",step,line.Text.Length);
+        text=line.Text;
         if(!step.Complete){
             // Avoid translating the end of one phrase and the first words
             // of the next back-to-back, or racing an imminent audio final.
@@ -344,7 +350,7 @@ public sealed partial class CaptionService
         }
         if(text!=last.Text || source!=last.Source || last.Translated.Length==0){
             try{
-                last.Translated=Translate(translator,text,p,source);
+                last.Translated=Translate(translator,text,p,source,line);
                 if(last.Translated.Length==0){
                     LatencyProbe.Note("filtered",step,0);
                     if(step.Complete)SendCaption("","",p,step);

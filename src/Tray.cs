@@ -15,7 +15,7 @@ sealed partial class Subtitles
     readonly ToolStripMenuItem showItem=new ToolStripMenuItem(),pinItem=new ToolStripMenuItem("字幕置顶"),
         playItem=new ToolStripMenuItem("开始听写"),pauseItem=new ToolStripMenuItem("暂停听写"),
         modeItem=new ToolStripMenuItem("显示模式"),sourceItem=new ToolStripMenuItem("原声语言");
-    CaptionSettings editor;
+    Form editor;
     Icon trayIcon;
     Point? trayAnchor;
 
@@ -90,6 +90,7 @@ sealed partial class Subtitles
         pauseItem.Click+=delegate{SetPaused(true);};
         shortcuts.Items.Add(new ToolStripSeparator());
         shortcuts.Items.Add("字幕设置",null,delegate{EditSettings();});
+        shortcuts.Items.Add("词库管理",null,delegate{EditLexicon();});
         shortcuts.Items.Add("下载或导入模型",null,delegate{RestoreOverlay();SetupModels();});
         shortcuts.Items.Add("重置浮窗位置和大小",null,delegate{RestoreOverlay();PositionOverlay(true);});
         Submenu(sourceItem);
@@ -155,6 +156,16 @@ sealed partial class Subtitles
     {
         tray.Visible=false;tray.Dispose();shortcuts.Dispose();restore.Dispose();
         if(trayIcon!=null)trayIcon.Dispose();
+    }
+    void EditLexicon()
+    {
+        if(editor!=null){editor.Activate();return;}
+        using(var dialog=new LexiconDialog(PersonalLexicon.Current,Screen.FromControl(this).WorkingArea,scale,
+            value=>value.Save())){
+            editor=dialog;
+            try{dialog.ShowDialog(this);}
+            finally{editor=null;}
+        }
     }
     void EditSettings()
     {
