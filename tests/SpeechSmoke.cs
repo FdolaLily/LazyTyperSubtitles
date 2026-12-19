@@ -11,7 +11,7 @@ internal static class SpeechSmoke
 {
     const string Phrase = "Hello everyone. Today we are playing a new game together.";
 
-    static short[] MakeClip()
+    internal static short[] MakeClip()
     {
         using (var ms = new MemoryStream())
         using (var synth = new SpeechSynthesizer())

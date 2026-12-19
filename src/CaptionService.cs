@@ -5,7 +5,7 @@ using System.IO;
 using System.Text.RegularExpressions;
 using System.Threading;
 
-public sealed class CaptionService {
+public sealed partial class CaptionService {
     readonly Action<string,string,bool> update;
     readonly CancellationTokenSource exit = new CancellationTokenSource();
     readonly Action<TranslationModel,string> selected;
@@ -14,7 +14,10 @@ public sealed class CaptionService {
     int generation;
     volatile bool paused;
     volatile Utterances current;
-    public int Meter {get {var cur=current; return cur==null ? 0 : cur.Meter;}}
+    volatile StreamSegments streamMeter;
+    public string Recognition { get;private set; }
+    internal Action<string,string,SpeechStep> Present;
+    public int Meter {get {var sm=streamMeter;if(sm!=null)return sm.Meter;var cur=current; return cur==null ? 0 : cur.Meter;}}
     public CaptionService(TranslationModel initial, Action<string,string,bool> publish, Action<TranslationModel,string> changed){
         requested=initial; update=publish; selected=changed;
     }
@@ -47,6 +50,9 @@ public sealed class CaptionService {
     }
     void Run(){
         LocalQwen translator=null;
+        R2Decoder stream=null;
+        string loadedId=null, failedId=null;
+        Recognition="本地听写";
         TranslationModel loaded=null;
         try{
             using(var speech=new LazySpeech()){
@@ -79,15 +85,49 @@ public sealed class CaptionService {
                     }
                     if(!Active(epoch)){if(paused)wake.WaitOne(600);continue;}
                     try{
-                        if(!LazyRunning()){Status("请先打开 LazyTyper，并选用本地听写模型");continue;}
+                        R2Files files=R2Files.Find();
+                        if(stream!=null && (files==null || loadedId!=files.Id)){
+                            stream.Dispose();stream=null;loadedId=null;
+                        }
+                        if(files==null)failedId=null;
+                        if(files!=null && files.Id!=failedId){
+                            if(stream==null){
+                                try{
+                                    update("正在准备 R2T2 流式听写…","",false);
+                                    stream=new R2Decoder(files.Speech,files.Projector);
+                                    loadedId=files.Id;
+                                    stream.Update(new short[6400],false);
+                                    stream.Reset();
+                                    try{translator.Translate("Hello.");}
+                                    catch(Exception){LatencyProbe.Note("translation_warmup_error",null,0);}
+                                }catch(Exception){
+                                    if(stream!=null)stream.Dispose();
+                                    stream=null;failedId=files.Id;
+                                    LatencyProbe.Note("load_error",null,0);
+                                    Status("R2T2 初始化失败，已改用分段听写");
+                                    continue;
+                                }
+                            }
+                        }
+                        Recognition=stream==null?"LazyTyper 分段听写":loadedId.ToUpperInvariant()+" 流式听写";
+                        if(stream==null && !LazyRunning()){Status("请先打开 LazyTyper，并选用本地听写模型");continue;}
                         IntPtr hwnd;int pid=Chrome(out hwnd);
                         if(pid==0){Status("请打开 Chrome 并播放英文视频");continue;}
-                        if(Active(epoch))CaptureSession(pid,epoch,speech,translator);
+                        if(!Active(epoch))continue;
+                        if(stream!=null){
+                            try{ StreamSession(pid,epoch,stream,translator,loadedId); }
+                            catch(Exception){
+                                failedId=loadedId;
+                                stream.Dispose();stream=null;
+                                LatencyProbe.Note("stream_error",null,0);
+                                Status("流式识别中断，已改用分段听写");
+                            }
+                        }else CaptureSession(pid,epoch,speech,translator,failedId);
                     }
                     catch(Exception){ if(Active(epoch)) Status("未能连接 Chrome 音频，正在重试…"); }
                 }
             }
-        }finally{if(translator!=null)translator.Dispose();}
+        }finally{if(stream!=null)stream.Dispose();if(translator!=null)translator.Dispose();}
     }
     void Status(string text){
         if(!paused && !exit.IsCancellationRequested)update(text,"",false);
@@ -99,7 +139,7 @@ public sealed class CaptionService {
             Regex.IsMatch(text,"[a-zA-Z]") &&
             !Regex.IsMatch(text,@"(?:hot\s*words?\s*(?:list)?|热词(?:列表)?)\s*[:：]\s*[\[【]",RegexOptions.IgnoreCase);
     }
-    void CaptureSession(int pid,int epoch,LazySpeech speech,LocalQwen translator){
+    void CaptureSession(int pid,int epoch,LazySpeech speech,LocalQwen translator,string failedId){
         using(var cancel=CancellationTokenSource.CreateLinkedTokenSource(exit.Token))
         using(var queue=new BlockingCollection<short[]>(2)){
             var detector=new Utterances(pcm=>{
@@ -114,10 +154,14 @@ public sealed class CaptionService {
             t.SetApartmentState(ApartmentState.MTA); t.Start();
             try{
                 update("正在听取 Chrome 播放的英语…","",false);
-                var last=Stopwatch.StartNew();
+                var last=Stopwatch.StartNew();var watch=Stopwatch.StartNew();
                 string previous=null;
                 bool idle=false;
                 while(Active(epoch) && t.IsAlive){
+                    if(watch.ElapsedMilliseconds>=1800){
+                        watch.Restart(); var change=R2Files.Find();
+                        if(change!=null && change.Id!=failedId)return;
+                    }
                     detector.FlushSilence();
                     short[] clip;
                     if(last.ElapsedMilliseconds>10500 && !idle){

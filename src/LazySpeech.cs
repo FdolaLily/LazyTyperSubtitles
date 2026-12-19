@@ -20,7 +20,7 @@ public sealed class LazySpeech : IDisposable
 
     public LazySpeech() { }
 
-    static string FindMcp()
+    internal static string FindMcp()
     {
         const string name = "lazytyper-mcp.exe";
         using (var self = Process.GetCurrentProcess())

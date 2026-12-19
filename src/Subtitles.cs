@@ -19,7 +19,8 @@ sealed class Subtitles : Form
             SetProcessDPIAware();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new Subtitles());
+            LatencyProbe.Begin();
+            try{Application.Run(new Subtitles());}finally{LatencyProbe.End();}
         }
     }
     readonly CaptionService service;
@@ -34,6 +35,8 @@ sealed class Subtitles : Form
     readonly System.Windows.Forms.Timer anim=new System.Windows.Forms.Timer(){Interval=150};
     readonly Font[] sizes=new Font[8];
     TranslationModel choice;
+    SpeechStep pendingPaint;
+    string mode;
     ContextMenuStrip popup;
     bool paused,dragging,exiting,speaking;
     string shown="正在准备离线字幕…",original="";
@@ -87,6 +90,8 @@ sealed class Subtitles : Form
         }
         choice=TranslationModel.Preferred(preferences.ModelPath);
         service=new CaptionService(choice,Publish,Selected);
+        service.Present=Present;
+        cn.Paint+=delegate{if(pendingPaint!=null){LatencyProbe.Paint(pendingPaint,cn.Text);pendingPaint=null;}};
         UpdateModel();
         LayoutLines();
         Shown+=delegate{
@@ -94,6 +99,8 @@ sealed class Subtitles : Form
             service.Start();anim.Start();
         };
         anim.Tick+=delegate{
+            LatencyProbe.Tick();
+            if(mode!=service.Recognition){mode=service.Recognition;UpdateModel();}
             int v=paused?0:service.Meter;
             if(model.Level!=v){model.Level=v;model.Invalidate();}
         };
@@ -122,7 +129,7 @@ sealed class Subtitles : Form
         model.Text=choice==null?"模型":choice.Name;
         model.Active=!paused && choice!=null;
         model.AccessibleName="选择翻译模型 · "+model.Text;
-        help.SetToolTip(model,"切换本地翻译模型 · "+model.Text+"\n听写使用 LazyTyper 当前的本地模型");
+        help.SetToolTip(model,"切换本地翻译模型 · "+model.Text+"\n"+(mode??"正在连接本地听写"));
         model.Invalidate();
     }
     void ShowModels()
@@ -133,6 +140,8 @@ sealed class Subtitles : Form
             Font=F(13,false), ShowImageMargin=false, ShowCheckMargin=true,
             BackColor=Color.FromArgb(26,31,39), ForeColor=Color.White, Renderer=new ModelMenuRenderer()
         };
+        menu.Items.Add(new ToolStripMenuItem(mode??"正在连接本地听写"){Enabled=false});
+        menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(new ToolStripMenuItem("本地翻译模型"){Enabled=false});
         var installed=TranslationModel.Installed(TranslationModel.Folder,preferences.ModelPath,
             choice==null ? null : choice.PathName);
@@ -199,6 +208,16 @@ sealed class Subtitles : Form
         if(exiting)return;
         try {BeginInvoke((Action)delegate{if(!exiting)action();});}
         catch(InvalidOperationException){}
+    }
+    void Present(string zh,string raw,SpeechStep stamp)
+    {
+        OnUI(delegate{
+            if(paused)return;
+            shown=zh;original=raw;speaking=true;
+            LayoutLines();
+            pendingPaint=stamp;
+            cn.Refresh();
+        });
     }
     void Publish(string zh,string raw,bool ok)
     {

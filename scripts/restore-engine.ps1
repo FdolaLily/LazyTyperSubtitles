@@ -11,6 +11,7 @@ $archiveHash = '8f818781ad7e71cd4456761a57a8dde9b070dc4ec925d8aa76fc5ba84985452f
 
 # LocalQwen uses the b13494 native ABI. Also check cached files on offline builds.
 $hashes = [ordered]@{
+    'mtmd.dll'             = '0FBDC041237AE070987F9B39A9CA67308F2C040BB058D1116F9414EF0E190314'
     'ggml-base.dll'        = '6101E831E01ACDC7A85F28FDE632290602D1C682FB7B9D407FFC4F32BDD2FEFD'
     'ggml-cpu-haswell.dll' = '9EB4433412F66D6AFC4CCBAC7BE02B18C9D5B1FC103A69019110511FE500E3A7'
     'ggml-cpu-x64.dll'     = '3559483E736A19E1B5ACE6920041AC24F8A442C89E2239133C9E5D545925BF7A'
@@ -20,7 +21,10 @@ $hashes = [ordered]@{
     'libomp.dll'           = '1E4222F195D84E7355109D778E751DFE3C085E42C947F7FE3D7853181329DD40'
     'llama.dll'            = '7B9F17D1C4C14F1266B5118BF4F3413C65ADFF461FFA375599FB2A405DD55BC3'
 }
-$licenses = 'LICENSE-llama.cpp', 'LICENSE-LLVM-OpenMP'
+$licenses = 'LICENSE-llama.cpp', 'LICENSE-LLVM-OpenMP', 'LICENSE-Silero', 'silero_vad.onnx'
+if ((Get-FileHash -LiteralPath (Join-Path $engine 'silero_vad.onnx') -Algorithm SHA256).Hash -ne '59892301a48e373121ff29ef512598b4e5ff7ebba1a461e05d490fb3c21b354b') {
+    throw 'Restore the pinned Silero VAD model from the repository.'
+}
 foreach ($name in $licenses) {
     if (!(Test-Path -LiteralPath (Join-Path $engine $name) -PathType Leaf)) {
         throw "Restore vendor\engine\$name from the repository before building."

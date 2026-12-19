@@ -6,7 +6,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 
 // llama.cpp b13494, Win64 ABI. Keep the native engine and these bindings together.
-public sealed class LocalQwen : IDisposable
+public sealed partial class LocalQwen : IDisposable
 {
     const string L = "llama.dll", G = "ggml.dll";
     const CallingConvention C = CallingConvention.Cdecl;
@@ -118,7 +118,8 @@ public sealed class LocalQwen : IDisposable
     readonly object gate = new object();
     readonly string suffix;
     IntPtr model, context, sampler, vocab, memory, buffer, devices;
-    public LocalQwen(string modelPath)
+    public LocalQwen(string modelPath) : this(modelPath,false) { }
+    internal LocalQwen(string modelPath,bool asr)
     {
         if (!File.Exists(modelPath)) throw new FileNotFoundException("Qwen GGUF model not found.", modelPath);
         Start();
@@ -134,7 +135,7 @@ public sealed class LocalQwen : IDisposable
             mp.gpuLayers = gpu != IntPtr.Zero ? 999 : 0;
             model = llama_model_load_from_file(Encoding.UTF8.GetBytes(Path.GetFullPath(modelPath)+"\0"), mp);
             if (model == IntPtr.Zero) throw new InvalidOperationException("Qwen model load failed.");
-            suffix = AssistantPrefix(model);
+            suffix = asr ? String.Empty : AssistantPrefix(model);
             vocab = llama_model_get_vocab(model);
             var cp = llama_context_default_params();
             cp.ctx = 1024;
