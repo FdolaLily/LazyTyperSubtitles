@@ -1,0 +1,19 @@
+# Local IDE, output, runtime and model files
+.vs/
+.vscode/
+*.suo
+*.user
+[Bb]in/
+[Oo]bj/
+*.exe
+*.dll
+*.pdb
+*.zip
+*.gguf
+*.onnx
+*.wav
+*.part
+*.log
+*.tmp
+*.cache
+.env
