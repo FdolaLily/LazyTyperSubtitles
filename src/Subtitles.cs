@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
-sealed class Subtitles : Form
+sealed partial class Subtitles : Form
 {
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd,int attribute,ref int value,int size);
@@ -15,7 +15,11 @@ sealed class Subtitles : Form
         bool first;
         using(var singleton = new Mutex(true,@"Local\LTQwenChromeSubtitles_v1",out first))
         {
-            if(!first)return;
+            if(!first){
+                try{using(var signal=EventWaitHandle.OpenExisting(RestoreId))signal.Set();}
+                catch(WaitHandleCannotBeOpenedException){}
+                return;
+            }
             SetProcessDPIAware();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -24,12 +28,13 @@ sealed class Subtitles : Form
         }
     }
     readonly CaptionService service;
-    readonly Preferences preferences=Preferences.Load();
+    Preferences preferences=Preferences.Load();
     readonly Color muted=Color.FromArgb(181,193,208);
     readonly Label cn=new Label(), en=new Label();
     readonly CaptionButton model=new CaptionButton(CaptionButton.Part.Model);
     readonly CaptionButton pause=new CaptionButton(CaptionButton.Part.Pause);
     readonly CaptionButton bilingual=new CaptionButton(CaptionButton.Part.Languages);
+    readonly CaptionButton settings=new CaptionButton(CaptionButton.Part.Settings);
     readonly CaptionButton quit=new CaptionButton(CaptionButton.Part.Close);
     readonly ToolTip help=new ToolTip(){InitialDelay=500,ReshowDelay=150,AutoPopDelay=5000};
     readonly System.Windows.Forms.Timer anim=new System.Windows.Forms.Timer(){Interval=50};
@@ -55,7 +60,7 @@ sealed class Subtitles : Form
         AutoScaleMode=AutoScaleMode.None;
         BackColor=Color.FromArgb(16,19,24);
         ForeColor=Color.White;
-        TopMost=true; DoubleBuffered=true; Opacity=.965;
+        ShowInTaskbar=false;TopMost=preferences.AlwaysOnTop; DoubleBuffered=true; Opacity=.965;
         IntPtr hwnd; CaptionService.Chrome(out hwnd);
         var rect=Screen.FromHandle(hwnd).Bounds;
         using(var g=CreateGraphics())scale=Math.Max(1f,Math.Min(1.8f,g.DpiX/96f));
@@ -65,12 +70,13 @@ sealed class Subtitles : Form
         Height=PanelHeight();
         Location=new Point(rect.Left+(rect.Width-Width)/2,rect.Bottom-Height-U(74));
         for(int i=0;i<sizes.Length;i++)sizes[i]=F(25-i*1.5f,true);
-        MakeLabel(cn,"中文字幕",Color.White,sizes[0]);
-        MakeLabel(en,"英文原文",muted,F(15,false));
+        MakeLabel(cn,"字幕",Color.White,sizes[0]);
+        MakeLabel(en,"原文",muted,F(15,false));
         MakeButton(model,"模型","选择翻译模型",delegate{ShowModels();});
         MakeButton(bilingual,"双语","切换双语",delegate{
             preferences.Bilingual=!preferences.Bilingual; LayoutLines(); Save();
         });
+        MakeButton(settings,"","字幕设置",delegate{EditSettings();});
         MakeButton(pause,"","暂停",delegate{Toggle();});
         MakeButton(quit,"","关闭字幕",delegate{Close();});
         model.Font=F(12,true);
@@ -92,6 +98,9 @@ sealed class Subtitles : Form
         choice=TranslationModel.Preferred(preferences.ModelPath);
         service=new CaptionService(choice,Publish,Selected);
         service.Present=Present;
+        service.Configure(preferences);
+        captions.Configure(preferences.Mode,preferences.HoldMs);
+        SetupTray();
         cn.Paint+=delegate{if(pendingPaint!=null){LatencyProbe.Paint(pendingPaint,cn.Text);pendingPaint=null;}};
         UpdateModel();
         LayoutLines();
@@ -100,6 +109,7 @@ sealed class Subtitles : Form
             service.Start();anim.Start();
         };
         anim.Tick+=delegate{
+            if(restore.WaitOne(0))RestoreOverlay();
             ShowNextCaption();
             LatencyProbe.Tick();
             if(mode!=service.Recognition){mode=service.Recognition;UpdateModel();}
@@ -107,7 +117,7 @@ sealed class Subtitles : Form
             if(model.Level!=v){model.Level=v;model.Invalidate();}
         };
         FormClosing+=delegate{exiting=true;anim.Stop();service.Stop();};
-        FormClosed+=delegate{if(popup!=null)popup.Dispose();anim.Dispose();help.Dispose();};
+        FormClosed+=delegate{DisposeTray();if(popup!=null)popup.Dispose();anim.Dispose();help.Dispose();};
     }
 
     void MakeLabel(Label label,string name,Color color,Font f)
@@ -184,6 +194,9 @@ sealed class Subtitles : Form
         UpdateModel();
         shown="正在切换到 "+entry.Name+"…";original="";speaking=false;
         LayoutLines();
+        if(preferences.Target=="original" || preferences.Target==preferences.Source){
+            preferences.ModelPath=entry.PathName;Save();
+        }
         service.Select(entry);
     }
     void Selected(TranslationModel loaded,string error)
@@ -200,11 +213,12 @@ sealed class Subtitles : Form
     {
         captions.Reset();
         paused=!paused;
+        RefreshTray();
         service.SetPaused(paused);
         pause.Active=paused;pause.AccessibleName=paused?"继续":"暂停";
         help.SetToolTip(pause,paused?"继续听取 Chrome 声音":"暂停听取 Chrome 声音");
         UpdateModel();
-        shown=paused?"字幕已暂停":"正在听取 Chrome 播放的英语…";original="";speaking=false;
+        shown=paused?"字幕已暂停":"";original="";speaking=false;
         LayoutLines();Invalidate(true);
     }
     void OnUI(Action action)
@@ -216,7 +230,7 @@ sealed class Subtitles : Form
     void Present(string zh,string raw,SpeechStep stamp)
     {
         OnUI(delegate{
-            if(paused)return;
+            if(paused || !service.Current(stamp.Epoch))return;
             captions.Offer(zh,raw,stamp);
             ShowNextCaption();
         });
@@ -224,7 +238,12 @@ sealed class Subtitles : Form
     void ShowNextCaption()
     {
         var frame=captions.Take(StreamSegments.Now);
-        if(frame==null)return;
+        if(frame==null){
+            if(!preferences.KeepLast && captions.Expire(StreamSegments.Now)){
+                pendingPaint=null;shown=original="";speaking=false;LayoutLines();
+            }
+            return;
+        }
         shown=frame.Zh;original=frame.En;speaking=true;
         LayoutLines();
         pendingPaint=frame.Step;
@@ -239,10 +258,12 @@ sealed class Subtitles : Form
             LayoutLines();
         });
     }
-    int PanelHeight(){return U(82)+(preferences.Bilingual?U(44):0);}
+    bool CanTranslate {get{return preferences.Target!="original" && preferences.Target!=preferences.Source;}}
+    bool Bilingual {get{return preferences.Bilingual && CanTranslate;}}
+    int PanelHeight(){return U(82)+(Bilingual?U(44):0);}
     void LayoutLines()
     {
-        bool both=preferences.Bilingual;
+        bool both=Bilingual;
         int newH=PanelHeight();
         SuspendLayout();
         if(Height!=newH)
@@ -252,11 +273,13 @@ sealed class Subtitles : Form
         }
         // Keep both toolbars on one axis. The text area has equal left and
         // right insets, regardless of the widths of the individual controls.
-        int bar=U(34), y=(ClientSize.Height-bar)/2, inset=U(149);
+        int bar=U(32), y=(ClientSize.Height-bar)/2, inset=U(159);
         model.Bounds=new Rectangle(U(9),y,U(134),bar);
         quit.Bounds=new Rectangle(ClientSize.Width-U(9)-bar,y,bar,bar);
         pause.Bounds=new Rectangle(quit.Left-U(4)-bar,y,bar,bar);
-        bilingual.Bounds=new Rectangle(pause.Left-U(4)-U(48),y,U(48),bar);
+        bilingual.Bounds=new Rectangle(pause.Left-U(2)-U(44),y,U(44),bar);
+        bilingual.Visible=CanTranslate;
+        settings.Bounds=new Rectangle((CanTranslate?bilingual.Left:pause.Left)-U(2)-bar,y,bar,bar);
         bilingual.Active=both; bilingual.Invalidate();
         int w=ClientSize.Width-2*inset;
         bool showEnglish=both && original.Length>0;

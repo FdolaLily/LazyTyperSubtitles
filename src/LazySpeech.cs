@@ -134,7 +134,25 @@ public sealed class LazySpeech : IDisposable
         Send(new { jsonrpc = "2.0", method = "notifications/initialized", @params = new Dictionary<string,object>() }, false);
     }
 
-    public string Transcribe(short[] samples)
+    internal static Dictionary<string,object> TranscriptionArguments(short[] samples, string source)
+    {
+        var args = new Dictionary<string,object> {
+            { "audio_base64", Wav(samples) }, { "audio_format", "wav" }
+        };
+        // Omitting this key is the MCP contract for automatic language detection.
+        if (!String.IsNullOrWhiteSpace(source) && source != "auto")
+        {
+            if (source == "zh-Hant") source = "zh";
+            if (CaptionLanguages.AsrName(source).Length == 0)
+                throw new ArgumentException("Unknown recognition language.", "source");
+            args.Add("language", source);
+        }
+        return args;
+    }
+
+    public string Transcribe(short[] samples) { return Transcribe(samples, "en"); }
+
+    public string Transcribe(short[] samples, string source)
     {
         if (samples == null) throw new ArgumentNullException("samples");
         if (samples.Length > 16000 * 90) throw new ArgumentOutOfRangeException("samples", "Use clips up to 90 seconds.");
@@ -148,7 +166,7 @@ public sealed class LazySpeech : IDisposable
                 Connect();
                 ++id;
                 Send(new { jsonrpc = "2.0", id = id, method = "tools/call", @params = new {
-                    name = "transcribe", arguments = new { audio_base64 = Wav(samples), audio_format = "wav", language = "en" } } }, true);
+                    name = "transcribe", arguments = TranscriptionArguments(samples, source) } }, true);
                 var result = Receive(id, 20000);
                 object val;
                 if (result.TryGetValue("isError", out val) && true.Equals(val))

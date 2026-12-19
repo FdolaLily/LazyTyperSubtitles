@@ -7,6 +7,99 @@ using System.Text.RegularExpressions;
 public static class SpeechCleanup
 {
     const RegexOptions Ignore = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+    public static string Source(string text, bool final, string source, string filter)
+    {
+        return Clean(text, final, source, filter);
+    }
+
+    public static string Result(string text, string target, string filter)
+    {
+        // A translation has already been selected for display. Do not apply
+        // the English recognizer's unfinished-prefix suppression to it.
+        return Clean(text, true, target, filter);
+    }
+
+    internal static string Language(string text, string language)
+    {
+        string code = (language ?? "").Trim().ToLowerInvariant().Split('-', '_')[0];
+        if (code != "" && code != "auto") return code;
+        // Automatic recognition is primarily for English and Chinese. Keep
+        // kana, Hangul and other scripts out of both languages' filler rules.
+        int han = 0, latin = 0;
+        foreach (char c in text ?? "")
+        {
+            if (c >= '\u3400' && c <= '\u9fff') ++han;
+            else if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) ++latin;
+            else if (Char.IsLetter(c)) return "other";
+        }
+        return han > 0 && han * 3 >= latin ? "zh" : "en";
+    }
+
+    static string Clean(string text, bool final, string language, string filter)
+    {
+        if (text == null) return "";
+        if (filter == "off") return text;
+        if (String.IsNullOrWhiteSpace(text)) return "";
+        string code = Language(text, language);
+        if (code != "en" && code != "zh") return text;
+        bool en = code == "en";
+        if (filter == "light") return Light(text, en);
+        string filtered = en ? English(text, final) : Chinese(text);
+        if (filter != "strong" || filtered.Length == 0) return filtered;
+        string reduced = RemoveAsides(filtered, en);
+        if (reduced == filtered) return filtered;
+        return en ? English(reduced, final) : Chinese(reduced);
+    }
+
+    // Light filtering preserves forms of address, repetitions, discourse
+    // markers, and unfinished speech. Only remove separated hesitation sounds.
+    static string Light(string text, bool en)
+    {
+        var quotes = new List<string>();
+        string s = Protect(text.Trim(), quotes);
+        if (en)
+        {
+            if (Regex.IsMatch(s, @"^(?:uh huh|mm hmm)[.!?]*$", Ignore)) return s;
+            s = Regex.Replace(s, @",\s*" + Noise + WordEnd + @"\s*,", " ", Ignore);
+            s = Hesitation.Replace(s, " ");
+            s = Regex.Replace(s, @"\s+", " ").Trim();
+            s = Regex.Replace(s, @"\s+([,.;:!?])", "$1");
+            s = Regex.Replace(s, @"[,;:]+(?=[.!?])", "");
+        }
+        else
+        {
+            const string filler = @"[嗯呃唔额額]+";
+            s = Regex.Replace(s, @"^(?:" + filler + @"[\s，、,。.!！…—]+)+", "");
+            s = Regex.Replace(s, @"[，,、]\s*(?:" + filler + @"\s*[，,、]\s*)+", "");
+            s = Regex.Replace(s, @"(?:^|[，,、]\s*)" + filler + @"(?=[。.!！…]*$)", "");
+        }
+        if (!Regex.IsMatch(s, @"[\p{L}\p{N}\ue000-\uf8ff]")) return "";
+        return Restore(s, quotes);
+    }
+
+    // For the strongest preset, remove extra spoken asides only when
+    // punctuation separates them from the words they might otherwise modify.
+    static string RemoveAsides(string text, bool en)
+    {
+        var quotes = new List<string>();
+        string s = Protect(text.Trim(), quotes);
+        if (en)
+        {
+            const string aside = @"(?:basically|honestly|actually|literally|anyway|you know what i mean|to be honest)";
+            s = Regex.Replace(s, @"^(?:(?:" + aside + @")\s*[,;:…–—]+\s*)+(?=\S)", "", Ignore);
+            if (s.Length >= 2 && Char.IsLower(s[0]) && !Char.IsUpper(s[1]) && s != text.Trim())
+                s = Char.ToUpperInvariant(s[0]) + s.Substring(1);
+            s = Regex.Replace(s, @"[,–—]\s*(?:basically|honestly|actually|literally|you know what i mean|to be honest)\s*[,–—]\s*", " ", Ignore);
+        }
+        else
+        {
+            const string extra = @"(?:其实|其實|然后|然後|就是说|就是說|就是|怎么说呢|怎麼說呢|说实话|說實話|对吧|對吧|是吧)";
+            s = Regex.Replace(s, @"^(?:(?:" + ZhNoise + "|" + extra + @")[\s，、,。.!！…—]+)+(?=[\p{L}\p{N}\ue000-\uf8ff])", "");
+            s = Regex.Replace(s, @"[，,、]\s*" + extra + @"\s*[，,、]\s*", "，");
+            s = Regex.Replace(s, @"[，,]\s*(?:对吧|對吧|是吧|你懂的)(?=[。.!！…]*$)", "");
+        }
+        return Restore(s, quotes);
+    }
     // A quoted filler may be the entire point of a sentence. Also protect an
     // open quote while the rest of the phrase is still being recognized.
     static readonly Regex Quotes = new Regex(
@@ -97,18 +190,18 @@ public static class SpeechCleanup
         return Restore(s, quotes);
     }
 
-    const string ZhNoise = @"(?:[嗯呃唔]{1,8}|额+|啊+|那个|这个|你知道(?:吗|的)?|我的意思是|我是说|兄弟(?:们)?|哥们(?:儿)?|伙计们|弹幕)";
+    const string ZhNoise = @"(?:[嗯呃唔]{1,8}|[额額]+|啊+|那[个個]|[这這][个個]|你知道(?:吗|嗎|的)?|我的意思是|我是[说說]|兄弟(?:们|們)?|哥[们們](?:儿|兒)?|伙计们|夥計們|[弹彈]幕)";
     public static string Chinese(string text)
     {
         if (String.IsNullOrWhiteSpace(text)) return "";
         var quotes = new List<string>();
         string s = Protect(text.Trim(), quotes);
         s = Regex.Replace(s, @"^(?:" + ZhNoise + @"[\s，、,。.!！…—]+)+(?=[\p{L}\p{N}\ue000-\uf8ff])", "");
-        s = Regex.Replace(s, @"[，,、]\s*(?:[嗯呃唔]+|额+|你知道的|我是说|我的意思是|兄弟们|伙计们)\s*[，,、]", "");
-        s = Regex.Replace(s, @"[，,]\s*(?:[嗯呃唔]+|兄弟(?:们)?|哥们(?:儿)?|伙计们|弹幕)(?=[。.!！?？]*$)", "");
-        s = Regex.Replace(s, @"(我觉得|我想|我不知道|我们|你们|他们|这个|那个|我|你|他|她)(?:[，,、…—\s]*\1)+", "$1");
+        s = Regex.Replace(s, @"[，,、]\s*(?:[嗯呃唔额額]+|你知道的|我是[说說]|我的意思是|兄弟[们們]|伙计们|夥計們)\s*[，,、]", "");
+        s = Regex.Replace(s, @"[，,]\s*(?:[嗯呃唔]+|兄弟[们們]?|哥[们們][儿兒]?|伙计们|夥計們|[弹彈]幕)(?=[。.!！?？]*$)", "");
+        s = Regex.Replace(s, @"(我[觉覺]得|我想|我不知道|[我你他][们們]|[这這那][个個]|我|你|他|她)(?:[，,、…—\s]*\1)+", "$1");
         s = s.Trim(' ', '，', '、', ',');
-        if (Regex.IsMatch(s, @"^(?:[嗯呃唔啊额]+|我是说|我的意思是|兄弟们|伙计们|你知道的)?[。.!！…]*$")) return "";
+        if (Regex.IsMatch(s, @"^(?:[嗯呃唔啊额額]+|我是[说說]|我的意思是|兄弟[们們]|伙计们|夥計們|你知道的)?[。.!！…]*$")) return "";
         return Restore(s, quotes);
     }
 }

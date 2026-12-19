@@ -4,9 +4,17 @@ using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
 
-// Build alongside LocalQwen.cs and place the vendor/engine folder beside this test.
+// Run scripts/test.ps1 with the selected Qwen GGUF path.
 class TranslationSmoke
 {
+    static void VerifyLanguage(LocalQwen model, string input, string source, string target, string filter, string expected)
+    {
+        string result = model.Translate(input, source, target, filter);
+        Console.WriteLine("{0} -> {1} ({2}): {3}", source, target, filter, result);
+        if (!Regex.IsMatch(result, expected) || Regex.IsMatch(result, @"(?i)<[/\w|]|/no_think|/think|思考过程|^分析[:：]|^翻译[:：]|\r|\n"))
+            throw new InvalidOperationException("Unexpected translation into " + target);
+    }
+
     static string Verify(LocalQwen model, string source, string expected)
     {
         var timer = Stopwatch.StartNew();
@@ -47,6 +55,16 @@ class TranslationSmoke
                     string caption=SpeechCleanup.Chinese(Verify(model, phrase, "蓝.*钥匙"));
                     if(!Regex.IsMatch(caption,"不|没|无法") || Regex.IsMatch(caption,"嗯|呃|兄弟|弹幕"))
                         throw new InvalidOperationException("Expected a concise negative answer without fillers.");
+                    if (pass == 1)
+                    {
+                        if (model.Translate(line,"en","original","off") != line || model.Translate(line,"en","en","normal") != line)
+                            throw new InvalidOperationException("Original text changed in pass-through mode.");
+                        VerifyLanguage(model, "请打开车门。", "zh", "zh-Hant", "normal", "請打開車門");
+                        VerifyLanguage(model, "请关门。", "zh", "en", "off", @"(?i)\bdoor\b");
+                        VerifyLanguage(model, "Please close the door.", "en", "ja", "light", @"[\u3041-\u30ff]");
+                        VerifyLanguage(model, "Please close the door.", "en", "ko", "normal", @"[\uac00-\ud7a3]");
+                        VerifyLanguage(model, "Please close the door.", "auto", "zh-Hant", "strong", "門");
+                    }
                     Verify(model, line, "红.*包");
                 }
                 model.Dispose();

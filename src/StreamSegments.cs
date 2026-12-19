@@ -29,7 +29,7 @@ internal sealed class R2Files
 
 internal sealed class SpeechStep
 {
-    internal int Segment;
+    internal int Segment, Epoch;
     internal long Start,LastVoice,Captured,AsrDone,Translated;
     internal bool Final,Continuous;
     internal short[] Samples;
@@ -47,6 +47,7 @@ internal sealed class StreamSegments
     readonly SpeechGate gate;
     readonly short[] block=new short[N];
     static int nextSegment;
+    internal static int NewId(){return System.Threading.Interlocked.Increment(ref nextSegment);}
     int filled, quiet, active, count, sequence, due;
     long firstVoice, lastVoice, arrival;
     double reference=160;
@@ -100,7 +101,7 @@ internal sealed class StreamSegments
                 if(++quiet>=6)beforeCut=false;
                 return;
             }
-            sequence=System.Threading.Interlocked.Increment(ref nextSegment);
+            sequence=NewId();
             // Timestamp the start of the detected frame, not when Score()
             // returned. Include up to 96 ms lookback for VAD reaction time.
             firstVoice=time-Math.Min(audio.Count/16,FrameMs+96);

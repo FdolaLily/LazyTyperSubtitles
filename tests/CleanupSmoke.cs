@@ -64,6 +64,40 @@ internal static class CleanupSmoke
         Zh("我不确定，兄弟。", "我不确定。");
         foreach (string s in new[] { "不。", "走走走！", "好好看看。", "那个门关了。", "你知道吗？",
             "我的意思是他没有作弊。", "他在弹幕里说“嗯，嗯”。", "我操，真厉害！", "这个。", "那个。" }) Zh(s,s);
+        string original="  Um, chat, I, I think it's fine.  ";
+        Check("raw source",original,SpeechCleanup.Source(original,false,"en","off"));
+        Check("raw result",original,SpeechCleanup.Result(original,"en","off"));
+        Check("no text","",SpeechCleanup.Source(null,true,"auto","off"));
+        Check("light en","chat, I, I think it's fine.",SpeechCleanup.Source(original,false,"en","light"));
+        Check("light disfluency","I think we should go.",SpeechCleanup.Source("I, um, think we should go.",true,"en","light"));
+        Check("light quote","Say “um” again.",SpeechCleanup.Result("Say “um” again.","en","light"));
+        Check("light incomplete","I think",SpeechCleanup.Source("I think",false,"en","light"));
+        Check("normal incomplete","",SpeechCleanup.Source("I think",false,"en","normal"));
+        Check("english result","I think",SpeechCleanup.Result("I think","en","normal"));
+        Check("auto English","I think it's fine.",SpeechCleanup.Source(original,true,"auto","normal"));
+        Check("English region","I think it's fine.",SpeechCleanup.Source(original,true,"en-GB","normal"));
+        Check("normal aside","Basically, we won.",SpeechCleanup.Result("Basically, we won.","en","normal"));
+        Check("strong aside","We won.",SpeechCleanup.Source("Uh, basically, honestly, we won.",true,"en","strong"));
+        Check("strong middle","That was great!",SpeechCleanup.Result("That was, honestly, great!","en","strong"));
+        foreach(string s in new[]{"No, no, no!", "I honestly don't know.", "He said 'actually, we lost.'",
+            "Like, subscribe, and share.", "Go go go!", "Uh-huh."})
+            Check("strong preserves "+s,s,SpeechCleanup.Result(s,"en","strong"));
+        string cn="嗯，兄弟们，我，我觉得能行。";
+        Check("raw Chinese",cn,SpeechCleanup.Source(cn,true,"zh","off"));
+        Check("light Chinese","兄弟们，我，我觉得能行。",SpeechCleanup.Source(cn,true,"zh","light"));
+        Check("normal Chinese","我觉得能行。",SpeechCleanup.Source(cn,true,"auto","normal"));
+        Check("zh-Hant","我覺得沒問題。",SpeechCleanup.Result("呃，兄弟們，我覺得，我覺得沒問題。","zh-Hant","normal"));
+        Check("light zh-Hant","這個我知道。",SpeechCleanup.Source("額，這個我知道。",true,"zh-Hant","light"));
+        Check("strong Chinese","我們贏了！",SpeechCleanup.Result("然後，就是說，我們贏了！","zh-Hant","strong"));
+        Check("strong meaningful","他其实喜欢这个。",SpeechCleanup.Result("他其实喜欢这个。","zh","strong"));
+        Check("strong Chinese quote","他说“然后，呃，啊”。",SpeechCleanup.Result("他说“然后，呃，啊”。","zh","strong"));
+        foreach(string lang in new[]{"ja","ko","fr","es","it","de","pt-BR","original"}){
+            const string foreign="Chat, il est ici.";
+            Check("preserve "+lang,foreign,SpeechCleanup.Source(foreign,false,lang,"strong"));
+            Check("preserve translated "+lang,foreign,SpeechCleanup.Result(foreign,lang,"normal"));
+        }
+        Check("auto Japanese","Chat, こんにちは。",SpeechCleanup.Source("Chat, こんにちは。",false,"auto","normal"));
+        Check("auto Korean","Chat, 안녕!",SpeechCleanup.Result("Chat, 안녕!","auto","strong"));
         Console.WriteLine("Speech cleanup: {0}/{1} passed.", count-failures,count);
         return failures == 0 ? 0 : 1;
     }

@@ -24,7 +24,7 @@ public sealed partial class CaptionService
         catch(Exception){LatencyProbe.Note("gate_unavailable",null,0);return null;}
     }
 
-    void StreamSession(int pid,int epoch,R2Decoder recognizer,LocalQwen translator,string model)
+    void StreamSession(int pid,int epoch,R2Decoder recognizer,LocalQwen translator,string model,Preferences p)
     {
         using(var gate=OpenGate())
         using(var stop=CancellationTokenSource.CreateLinkedTokenSource(exit.Token))
@@ -32,6 +32,7 @@ public sealed partial class CaptionService
         {
             var detector=new StreamSegments(step=>{
                 if(!Active(epoch))return;
+                step.Epoch=epoch;
                 LatencyProbe.Note("step",step,0);
                 if(!step.Final && steps.Count>=8){
                     LatencyProbe.Note("preview_dropped",step,0);
@@ -53,13 +54,11 @@ public sealed partial class CaptionService
                 catch(Exception){}
             })){Name="Chrome stream",IsBackground=true};
             capture.SetApartmentState(ApartmentState.MTA);
-            update("R2T2 正在听取 Chrome 的英语…","",false);
+            update("","",false);
             LatencyProbe.Note("ready",null,0);
             capture.Start();
             try{
                 var check=Stopwatch.StartNew();
-                var idle=Stopwatch.StartNew();
-                bool empty=false;
                 int segment=-1;
                 string previous="",zh="";
                 long lastUpdate=0;
@@ -70,47 +69,45 @@ public sealed partial class CaptionService
                         var files=R2Files.Find();
                         if(files==null || files.Id!=model)return;
                     }
-                    if(!empty && idle.ElapsedMilliseconds>8000){
-                        empty=true;update("等待 Chrome 播放语音…","",false);
-                    }
                     detector.Flush();
                     SpeechStep step;
                     if(!steps.TryTake(out step,40))continue;
                     // Drop stale previews, never a final that is still current.
                     if(!step.Final && steps.Count>0 && StreamSegments.Now-step.Captured>225)continue;
                     if(segment!=step.Segment){
-                        recognizer.Reset();segment=step.Segment;previous="";zh="";lastUpdate=0;
+                        recognizer.Reset(p.Source);segment=step.Segment;previous="";zh="";lastUpdate=0;
                     }
                     string stable=recognizer.Update(step.Samples,step.Final);
                     step.Samples=null;
                     step.AsrDone=StreamSegments.Now;
                     if(!Active(epoch))break;
+                    if(!step.Final && p.Mode=="sentence")continue;
                     // Preview includes the provisional token. Later updates can
                     // afford to wait for the stable prefix before retranslation.
-                    string raw=TrimRecognition(step.Final || previous.Length!=0 ? stable : recognizer.Preview);
+                    string raw=TrimRecognition(step.Final || (p.Mode!="stream" && previous.Length!=0 && stable.Length!=0) ? stable : recognizer.Preview);
                     if(raw.Length>0)LatencyProbe.Note("words",step,raw.Length);
-                    string text=SpeechCleanup.English(raw,step.Final);
+                    string text=SpeechCleanup.Source(raw,step.Final,p.Source,p.Filter);
                     if(text.Length==0){
                         if(raw.Length!=0)LatencyProbe.Note("filtered",step,raw.Length);
-                        if(step.Final && Present!=null)Present("","",step);
+                        if(step.Final)SendCaption("","",p,step);
                         continue;
                     }
                     if(text!=raw)LatencyProbe.Note("cleaned",step,text.Length);
                     // Don't put a late revision in front of a likely final.
                     if(!step.Final && previous.Length!=0 && step.Captured-step.LastVoice>=96)continue;
-                    if(!step.Final)text=PhrasePacer.Preview(text);
-                    if(!step.Final && !PhrasePacer.Ready(text,previous,step.AsrDone-step.Start,
-                        step.AsrDone-lastUpdate))continue;
+                    if(!step.Final){
+                        text=PhrasePacer.Draft(text,previous,step.AsrDone-step.Start,step.AsrDone-lastUpdate,
+                            p.Mode,p.Source,options.HoldMs);
+                        if(String.IsNullOrEmpty(text))continue;
+                    }
                     if(text!=previous || zh.Length==0){
                         try{
-                            string result=translator.Translate(text);
-                            zh=SpeechCleanup.Chinese(result);
+                            zh=Translate(translator,text,p);
                             if(zh.Length==0){
                                 LatencyProbe.Note("filtered",step,0);
-                                if(step.Final && Present!=null)Present("","",step);
+                                if(step.Final)SendCaption("","",p,step);
                                 continue;
                             }
-                            if(zh!=result)LatencyProbe.Note("zh_cleaned",step,zh.Length);
                         }
                         catch(Exception){
                             LatencyProbe.Note("translation_error",step,0);
@@ -122,8 +119,7 @@ public sealed partial class CaptionService
                     }
                     if(!Active(epoch))break;
                     previous=text;step.Translated=lastUpdate=StreamSegments.Now;
-                    empty=false;idle.Restart();
-                    if(Present!=null)Present(zh,text,step);else update(zh,text,true);
+                    SendCaption(zh,text,p,step);
                 }
             }
             finally{

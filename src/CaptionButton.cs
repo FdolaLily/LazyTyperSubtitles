@@ -7,7 +7,7 @@ using System.Windows.Forms;
 // align pause, play or close by the font baseline of unrelated Unicode glyphs.
 internal sealed class CaptionButton : Button
 {
-    public enum Part { Model, Languages, Pause, Close }
+    public enum Part { Model, Languages, Settings, Pause, Close }
     readonly Part part;
     public bool Active;
     public int Level;
@@ -45,6 +45,15 @@ internal sealed class CaptionButton : Button
                 float d=4.6f*u;
                 g.DrawLine(pen,x-d,y-d,x+d,y+d);
                 g.DrawLine(pen,x-d,y+d,x+d,y-d);
+            }
+            else if(part==Part.Settings)
+            {
+                for(int i=-1;i<=1;i++)
+                {
+                    float row=y+5.4f*i*u, knob=x+(i==0?3.2f:-2.8f)*u;
+                    g.DrawLine(pen,x-7.4f*u,row,x+7.4f*u,row);
+                    g.FillEllipse(brush,knob-2.2f*u,row-2.2f*u,4.4f*u,4.4f*u);
+                }
             }
             else if(part==Part.Pause)
             {

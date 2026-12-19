@@ -11,6 +11,36 @@ internal static class PhrasePacer
         @"(?i)(?:^|\s)(?:a|an|the|to|of|for|my|our|your|their|his|its|and|or|but|because|if|when|with|from|into|gonna|wanna|just|really|very|is|are|was|were|am|i|we|they|he|she|i'm|it's|that's|there's|you're|we're|they're)$");
     static readonly Regex ShortReply=new Regex(
         @"(?i)^(?:yes|no|nope|stop|wait|go|run|help|why|what|thanks|sorry|nice|right|wrong)[.?!]*$");
+    static readonly Regex Compact=new Regex(@"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\u0e00-\u0e7f]");
+    static readonly Regex Content=new Regex(@"[\p{L}\p{N}]");
+
+    internal static int Hold(int value)
+    {
+        return value>=100 && value<=8000 ? value : 0;
+    }
+    static int Units(string text,bool compact)
+    {
+        return compact ? Content.Matches(text).Count : Word.Matches(text).Count;
+    }
+
+    // Only partial recognition steps enter here. The caller always sends a
+    // final through immediately, even when it confirms the last preview.
+    internal static string Draft(string text,string previous,long age,long sinceLast,
+        string mode,string source,int holdMs)
+    {
+        if(mode=="sentence" || String.IsNullOrWhiteSpace(text))return "";
+        previous=previous??"";
+        int hold=Hold(holdMs);
+        if(mode=="stream"){
+            if(!Content.IsMatch(text) || text==previous)return "";
+            if(previous.Length!=0 && sinceLast<(hold==0?200:hold))return "";
+            return text;
+        }
+        bool compact=Compact.IsMatch(text);
+        bool english=!compact && SpeechCleanup.Language(text,source)=="en";
+        if(english)text=Preview(text);
+        return Ready(text,previous,age,sinceLast,english,compact,hold)?text:"";
+    }
 
     // A conjunction or article at the very end is often the beginning of
     // the next phrase. Show the preceding phrase while the noun arrives.
@@ -22,19 +52,26 @@ internal static class PhrasePacer
 
     internal static bool Ready(string text,string previous,long age,long sinceLast)
     {
-        int words=Word.Matches(text).Count;
-        if(words==0 || OpenEnd.IsMatch(text.TrimEnd('.','…',',')))return false;
+        return Ready(text,previous,age,sinceLast,true,false,0);
+    }
+
+    static bool Ready(string text,string previous,long age,long sinceLast,bool english,bool compact,int hold)
+    {
+        int words=Units(text,compact);
+        if(words==0 || (english && OpenEnd.IsMatch(text.TrimEnd('.','…',','))))return false;
         // Give the first token a chance to settle. Never delay short answers
         // at a real pause (final steps bypass this function).
         if(previous.Length==0){
+            if(compact)return words>=4 || age>=(words>=2 ? 420 : 550);
             if(words>=3)return true;
             if(words==2)return age>=420;
-            if(ShortReply.IsMatch(text))return age>=460;
+            if(english && ShortReply.IsMatch(text))return age>=460;
             return age>=(text.TrimEnd('.','!','?').Length>=5 ? 660 : 765);
         }
-        if(sinceLast<980 || text==previous || age>5080)return false;
-        int added=words-Word.Matches(previous).Count;
-        return added>=3 || (added>0 && (sinceLast>=1510 || Regex.IsMatch(text,@"[.?!]$")));
+        if(sinceLast<(hold==0?980:hold) || text==previous || age>5080)return false;
+        int added=words-Units(previous,compact);
+        return added>=(compact?4:3) ||
+            (added>0 && (sinceLast>=(hold==0?1510:hold) || Regex.IsMatch(text,@"[.?!。？！]$")));
     }
 }
 
@@ -49,43 +86,88 @@ internal sealed class CaptionQueue
     }
     readonly List<Frame> pending=new List<Frame>(2);
     Frame visible;
-    long nextChange;
-    public void Reset(){pending.Clear();visible=null;nextChange=0;}
+    string mode="balanced";
+    int hold;
+    long shownAt;
+    bool cancelled;
+    public void Reset(){pending.Clear();visible=null;shownAt=0;cancelled=false;}
+
+    public void Configure(string mode,int holdMs)
+    {
+        this.mode=mode=="stream" || mode=="sentence" ? mode : "balanced";
+        hold=PhrasePacer.Hold(holdMs);
+        if(this.mode=="sentence")pending.RemoveAll(p=>!p.Step.Final);
+    }
 
     public void Offer(string zh,string en,SpeechStep step)
     {
-        int last=pending.Count-1;
-        if(last>=0 && pending[last].Step.Segment==step.Segment)pending.RemoveAt(last);
-        if(String.IsNullOrEmpty(zh))return; // cancelled draft
+        if(step==null || (mode=="sentence" && !step.Final))return;
+        bool sameSegment=visible!=null && visible.Step.Segment==step.Segment;
+        if(sameSegment && (visible.Step.Final || cancelled) && !step.Final)return;
+        if(String.IsNullOrEmpty(zh)){zh=en;en="";}
+        en=en??"";
+        int slot=pending.FindIndex(p=>p.Step.Segment==step.Segment);
+        if(slot>=0 && pending[slot].Step.Final && !step.Final)return;
+        if(String.IsNullOrEmpty(zh)){
+            if(slot>=0)pending.RemoveAt(slot);
+            if(sameSegment && step.Final)cancelled=true;
+            return;
+        }
+        var frame=new Frame {Zh=zh,En=en,Step=step};
+        if(slot>=0){pending[slot]=frame;return;}
         if(pending.Count==2){
             LatencyProbe.Note("display_overrun",pending[0].Step,0);
             pending.RemoveAt(0);
         }
-        pending.Add(new Frame {Zh=zh,En=en,Step=step});
+        pending.Add(frame);
     }
 
     static bool Same(Frame a, Frame b)
     {
-        return a!=null && a.Step.Segment==b.Step.Segment &&
+        return a!=null && (a.Step.Segment==b.Step.Segment || (a.Step.Final && b.Step.Final)) &&
             a.Zh.TrimEnd('。','.')==b.Zh.TrimEnd('。','.') &&
-            String.Equals(a.En.TrimEnd('.'),b.En.TrimEnd('.'),StringComparison.OrdinalIgnoreCase);
+            String.Equals(a.En.TrimEnd('。','.'),b.En.TrimEnd('。','.'),StringComparison.OrdinalIgnoreCase);
     }
+    int Duration()
+    {
+        if(hold!=0)return hold;
+        if(mode=="stream")return 200;
+        // Keep the original 0.8–1.4 s range for balanced and final-only lines.
+        int length=visible.Zh.TrimEnd('。','，','！','？','…','.','!','?').Length;
+        return Math.Min(1400,800+Math.Max(0,length-3)*30);
+    }
+
+    // Called only if the UI should clear captions during silence. A live
+    // preview stays on screen while the current utterance is being decoded.
+    public bool Expire(long now)
+    {
+        if(visible==null || pending.Count!=0)return false;
+        int timeout=Duration();
+        if(!visible.Step.Final && !cancelled)timeout=Math.Max(6000,timeout);
+        if(now-shownAt<timeout)return false;
+        Reset();
+        return true;
+    }
+
     public Frame Take(long now)
     {
         while(pending.Count!=0){
             var frame=pending[0];
             if(Same(visible,frame)){
                 pending.RemoveAt(0);
-                if(frame.Step.Final)LatencyProbe.Confirm(frame.Step,visible.Zh);
+                if(frame.Step.Final){
+                    LatencyProbe.Confirm(frame.Step,visible.Zh);
+                    visible.Step=frame.Step;
+                }
                 continue;
             }
-            if(now<nextChange)return null;
+            // Recompute against the original start so changing settings while
+            // a subtitle is on screen takes effect without restarting its clock.
+            if(visible!=null && now-shownAt<Duration())return null;
             pending.RemoveAt(0);
             visible=frame;
-            // A brief answer shouldn't keep the next speaker waiting as
-            // long as a full line. Longer previews still get up to 1.4 s.
-            int length=frame.Zh.TrimEnd('。','，','！','？','…','.','!','?').Length;
-            nextChange=now+Math.Min(1400,800+Math.Max(0,length-3)*30);
+            cancelled=false;
+            shownAt=now;
             return frame;
         }
         return null;

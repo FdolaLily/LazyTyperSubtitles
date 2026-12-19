@@ -80,33 +80,115 @@ public sealed class TranslationModel
 // Only UI preferences are stored. Save a new model after successfully loading it.
 public sealed class Preferences
 {
-    static readonly string Dir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LazyTyperSubtitles");
-    static readonly string Config = Path.Combine(Dir, "settings.json");
+    static readonly string Config = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LazyTyperSubtitles", "settings.json");
+    static readonly Regex LanguageTag = new Regex(
+        @"\A[a-z]{2,3}(?:-[a-z]{4})?(?:-[a-z]{2}|-[0-9]{3})?\z", RegexOptions.CultureInvariant);
+    string mode = "balanced", filter = "normal", source = "en", target = "zh";
+    int holdMs;
+
     public bool Bilingual { get; set; }
     public string ModelPath { get; set; }
-    public Preferences() { Bilingual = true; }
+    public bool AlwaysOnTop { get; set; }
+    public bool KeepLast { get; set; }
+    public string Mode
+    {
+        get { return mode; }
+        set {
+            string key = Normalize(value);
+            mode = key == "stream" || key == "sentence" ? key : "balanced";
+        }
+    }
+    public string Filter
+    {
+        get { return filter; }
+        set {
+            string key = Normalize(value);
+            filter = key == "off" || key == "light" || key == "strong" ? key : "normal";
+        }
+    }
+    public int HoldMs
+    {
+        get { return holdMs; }
+        set { holdMs = value >= 100 && value <= 8000 ? value : 0; }
+    }
+    public string Source
+    {
+        get { return source; }
+        set { source = Language(value, "auto", "en"); }
+    }
+    public string Target
+    {
+        get { return target; }
+        set { target = Language(value, "original", "zh"); }
+    }
 
-    public static Preferences Load()
+    public Preferences() { Bilingual = AlwaysOnTop = KeepLast = true; }
+    public Preferences Copy() { return (Preferences)MemberwiseClone(); }
+
+    static string Normalize(string value) { return (value ?? "").Trim().ToLowerInvariant(); }
+
+    // Keep the selection independent of the languages available in the current model.
+    static string Language(string value, string special, string fallback)
+    {
+        string tag = Normalize(value).Replace('_', '-');
+        if (tag == special) return tag;
+        if (!LanguageTag.IsMatch(tag)) return fallback;
+        string[] parts = tag.Split('-');
+        for (int i = 1; i < parts.Length; i++)
+            parts[i] = parts[i].Length == 4
+                ? Char.ToUpperInvariant(parts[i][0]) + parts[i].Substring(1)
+                : parts[i].ToUpperInvariant();
+        return String.Join("-", parts);
+    }
+
+    public static Preferences Load() { return Load(Config); }
+    internal static Preferences Load(string path)
     {
         try
         {
-            return new JavaScriptSerializer().Deserialize<Preferences>(File.ReadAllText(Config, Encoding.UTF8)) ?? new Preferences();
+            // Type-check each field so a malformed value cannot discard the others.
+            var data = new JavaScriptSerializer().DeserializeObject(File.ReadAllText(path, Encoding.UTF8))
+                as Dictionary<string, object>;
+            var p = new Preferences();
+            if (data == null) return p;
+            object v;
+            if (data.TryGetValue("Bilingual", out v) && v is bool) p.Bilingual = (bool)v;
+            if (data.TryGetValue("ModelPath", out v)) p.ModelPath = v as string;
+            if (data.TryGetValue("AlwaysOnTop", out v) && v is bool) p.AlwaysOnTop = (bool)v;
+            if (data.TryGetValue("KeepLast", out v) && v is bool) p.KeepLast = (bool)v;
+            if (data.TryGetValue("Mode", out v)) p.Mode = v as string;
+            if (data.TryGetValue("Filter", out v)) p.Filter = v as string;
+            if (data.TryGetValue("HoldMs", out v) && v is int) p.HoldMs = (int)v;
+            if (data.TryGetValue("Source", out v)) p.Source = v as string;
+            if (data.TryGetValue("Target", out v)) p.Target = v as string;
+            return p;
         }
         catch (Exception) { return new Preferences(); }
     }
-    public bool Save()
+    public bool Save() { return Save(Config); }
+    internal bool Save(string path)
     {
+        string temp = null;
         try
         {
-            Directory.CreateDirectory(Dir);
-            string temp=Config+".tmp";
-            File.WriteAllText(temp, new JavaScriptSerializer().Serialize(this),new UTF8Encoding(false));
-            if (File.Exists(Config)) File.Replace(temp,Config,null);
-            else File.Move(temp,Config);
+            string dir = Path.GetDirectoryName(Path.GetFullPath(path));
+            Directory.CreateDirectory(dir);
+            temp = Path.Combine(dir, Path.GetRandomFileName());
+            File.WriteAllText(temp, new JavaScriptSerializer().Serialize(this), new UTF8Encoding(false));
+            if (File.Exists(path)) File.Replace(temp, path, null);
+            else File.Move(temp, path);
+            temp = null;
             return true;
         }
         catch (IOException) { return false; }
         catch (UnauthorizedAccessException) { return false; }
+        finally {
+            if (temp != null) {
+                try { File.Delete(temp); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
     }
 }
