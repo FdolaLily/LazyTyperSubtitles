@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 // The form edits a private copy. Cancel never changes the active session.
-internal sealed class CaptionSettings : Form
+internal sealed partial class CaptionSettings : Form
 {
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr window,int attr,ref int value,int size);
 
@@ -15,9 +15,9 @@ internal sealed class CaptionSettings : Form
     static readonly string[] Filters={"off","light","normal","strong"};
     readonly Preferences values;
     readonly string[] sources,targets;
-    readonly ComboBox source=new ComboBox(),target=new ComboBox();
-    readonly CheckBox automatic=new CheckBox(),pin=new CheckBox(),keep=new CheckBox(),both=new CheckBox();
-    readonly NumericUpDown seconds=new NumericUpDown();
+    readonly ComboBox source=new LanguagePicker(),target=new LanguagePicker();
+    readonly CheckBox automatic=new SettingCheck(),pin=new SettingCheck(),keep=new SettingCheck(),both=new SettingCheck();
+    readonly NumericUpDown seconds=new DurationPicker();
     readonly Label durationHint=new Label();
     readonly float scale;
     readonly Font normal,heading,small;
@@ -163,8 +163,8 @@ internal sealed class CaptionSettings : Form
         source.SelectedIndexChanged+=delegate{SyncBilingual();};
         target.SelectedIndexChanged+=delegate{SyncBilingual();};SyncBilingual();
         Place(new Panel{BackColor=Surface},24,420,474,1);
-        var cancel=ActionButton("取消",292,435,94);cancel.DialogResult=DialogResult.Cancel;CancelButton=cancel;
-        var save=ActionButton("保存",398,435,100);save.BackColor=Mint;save.ForeColor=Dark;AcceptButton=save;
+        var save=ActionButton("保存",292,435,100);save.BackColor=Mint;save.ForeColor=Dark;AcceptButton=save;
+        var cancel=ActionButton("取消",404,435,94);cancel.DialogResult=DialogResult.Cancel;CancelButton=cancel;
         save.Click+=delegate{
             values.Source=sources[source.SelectedIndex];values.Target=targets[target.SelectedIndex];
             values.HoldMs=automatic.Checked?0:(int)(seconds.Value*1000);

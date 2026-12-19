@@ -48,6 +48,32 @@ internal static class DialogSmoke
         dialog.Show();
         return dialog;
     }
+    static void SavePreview(CaptionSettings dialog,string path)
+    {
+        using(var img=new Bitmap(dialog.Width,dialog.Height)){
+            dialog.DrawToBitmap(img,new Rectangle(Point.Empty,dialog.Size));
+            // WM_PRINT draws a legacy non-client frame even on Windows 11.
+            // Only export the application's own client area.
+            Point offset=dialog.PointToScreen(Point.Empty);
+            offset.Offset(-dialog.Left,-dialog.Top);
+            using(var content=img.Clone(new Rectangle(offset,dialog.ClientSize),img.PixelFormat))
+                content.Save(path,System.Drawing.Imaging.ImageFormat.Png);
+        }
+    }
+    static void CheckArrowSurface(Control field)
+    {
+        using(var img=new Bitmap(field.Width,field.Height)){
+            field.DrawToBitmap(img,field.ClientRectangle);
+            // The arrow region has no text. Catch the white system button
+            // and light outlines in both the disabled and enabled states.
+            for(int y=0;y<img.Height;y++)
+                for(int x=img.Width-14;x<img.Width;x++){
+                    var c=img.GetPixel(x,y);
+                    if(c.R>215 && c.G>215 && c.B>215)
+                        throw new InvalidOperationException("Unexpected white surface on "+field.AccessibleName);
+                }
+        }
+    }
     static void MainCore(string[] args)
     {
         Subtitles.CheckTray();
@@ -63,28 +89,44 @@ internal static class DialogSmoke
             Expect(CaptionService.IsSpeech("ひらがな") && CaptionService.IsSpeech("你好") &&
                 CaptionService.IsSpeech("한국어") && CaptionService.IsSpeech("مرحبا"),"Accept Unicode speech");
             using(var d=Open(prefs,model)){
-                if(args.Length==1)using(var img=new Bitmap(d.Width,d.Height)){
-                    d.DrawToBitmap(img,new Rectangle(Point.Empty,d.Size));
-                    img.Save(args[0]);
-                }
+                if(args.Length>=1)SavePreview(d,args[0]);
                 Expect(!d.ShowInTaskbar,"Settings stays off the taskbar");
+                var save=Find<Button>(d,"保存");
+                var cancel=Find<Button>(d,"取消");
+                Expect(save.Right<=cancel.Left,"Save is left of Cancel without overlap");
+                Expect(d.AcceptButton==save && d.CancelButton==cancel,"Enter saves and Escape cancels");
                 var input=Find<ComboBox>(d,"听写语言");
                 var output=Find<ComboBox>(d,"字幕语言");
+                var both=Find<CheckBox>(d,"双语显示");
+                var automatic=Find<CheckBox>(d,"自动");
+                var seconds=Find<NumericUpDown>(d,"最短停留秒数");
+                Expect(automatic.Checked && !seconds.Enabled,"Automatic hold disables manual changes");
+                CheckArrowSurface(input);CheckArrowSurface(output);CheckArrowSurface(seconds);
                 Expect(input.Text=="英语" && output.Text=="简体中文","Default direction");
                 Find<Button>(d,"流式").PerformClick();
                 Expect(d.Result.Mode=="stream","Switch to stream");
                 Find<Button>(d,"整句").PerformClick();
                 Find<Button>(d,"强力").PerformClick();
-                input.SelectedItem="日语";output.SelectedItem="仅原文";
-                Expect(!Find<CheckBox>(d,"双语显示").Enabled,"Original only hides bilingual option");
+                output.SelectedItem="日语";
+                Expect(output.Text=="日语" && both.Enabled,"Select a different subtitle language");
+                input.SelectedItem="日语";
+                Expect(input.Text=="日语" && !both.Enabled,"Same transcription and subtitle language disables bilingual");
+                output.SelectedItem="仅原文";
+                Expect(output.Text=="仅原文" && !both.Enabled,"Original only disables bilingual");
                 output.SelectedItem="韩语";
-                Find<CheckBox>(d,"自动").Checked=false;
-                var seconds=Find<NumericUpDown>(d,"最短停留秒数");
+                Expect(output.Text=="韩语" && both.Enabled,"Different languages re-enable bilingual");
+                automatic.Checked=false;
                 Expect(seconds.Enabled,"Custom hold selectable");
+                CheckArrowSurface(seconds);
                 seconds.Value=2.4M;
+                seconds.UpButton();
+                Expect(seconds.Value==2.5M,"Increase hold time by one tenth of a second");
+                seconds.DownButton();
+                Expect(seconds.Value==2.4M,"Decrease hold time by one tenth of a second");
                 Find<CheckBox>(d,"字幕置顶").Checked=false;
                 Find<CheckBox>(d,"静音时保留末句").Checked=false;
-                Find<Button>(d,"保存").PerformClick();
+                if(args.Length>=2)SavePreview(d,args[1]);
+                save.PerformClick();
                 Expect(d.DialogResult==DialogResult.OK && d.Result.Save(cfg),"Save custom preferences");
             }
             var restored=Preferences.Load(cfg);
