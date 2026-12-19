@@ -23,7 +23,7 @@ internal sealed class SpeechStep
 {
     internal int Segment, Epoch, Part;
     internal long Start,LastVoice,Captured,AsrDone,Translated;
-    internal bool Final,Continuous,PhraseEnd,Supplemental;
+    internal bool Final,Continuous,PhraseEnd,Supplemental,Sustained;
     internal short[] Samples;
     internal bool Complete {get{return Final || PhraseEnd;}}
     internal SpeechStep ForPart(int part,bool end)
@@ -53,6 +53,8 @@ internal sealed class StreamSegments
     static int nextSegment;
     internal static int NewId(){return System.Threading.Interlocked.Increment(ref nextSegment);}
     int filled, quiet, active, count, sequence, due, weak;
+    int audible, faint, absent;
+    bool sustained;
     long firstVoice, lastVoice, arrival=-1;
     readonly bool balanced, flexible, streaming, shared, automatic;
     double reference=160,previousLevel=1;
@@ -109,7 +111,7 @@ internal sealed class StreamSegments
         }
         if(weakWindow!=null)weakWindow.End(0);
         if(resetGate!=null)resetGate();
-        audio.Clear();filled=quiet=Meter=0;arrival=-1;beforeCut=false;reference=160;
+        audio.Clear();filled=quiet=Meter=audible=faint=absent=0;arrival=-1;beforeCut=false;reference=160;
     }
     // A short pause may straddle two 32 ms frames, neither of which is
     // quiet on average. Split only at their common edge, without moving
@@ -151,6 +153,16 @@ internal sealed class StreamSegments
         // not start an empty continuation at the very end of playback.
         if((balanced || streaming) && count==0 && beforeCut && relative<.10)voice=false;
         previousLevel=relative;
+        // In a continuous soundtrack, a dip in speech confidence alone
+        // can split a sung word. Never bridge a real volume drop or a seek.
+        if(weakWindow!=null && !shared){
+            if(level<160 || relative<.12)audible=faint=0;
+            else{
+                audible=Math.Min(audible+1,Max);
+                if(score<.30f)faint=Math.Min(faint+1,Max);
+            }
+            absent=score<.08f?Math.Min(absent+1,Max):0;
+        }
         if(weakWindow!=null && active<3){
             // The third voiced frame commits this onset to normal ASR.
             // Reserve its entire context, even after isolated VAD spikes.
@@ -186,7 +198,10 @@ internal sealed class StreamSegments
         // dip to cutting through a word at a fixed wall-clock boundary.
         weak=score<.70f?weak+1:0;
         bool cut=flexible ? count>=275 || (count>=160 && weak>=3 && score<.40f) : count>=Max;
-        if(quiet>=pause || cut)
+        // A first pause after ordinary speech is not evidence of singing.
+        if(voice && audible>=32 && faint>=8 && active>=3)sustained=true;
+        bool bridge=sustained && audible>=32 && absent<7 && count<120 && quiet<32;
+        if((quiet>=pause && !bridge) || cut)
         {
             Finish(cut && quiet<pause);
             return;
@@ -209,7 +224,7 @@ internal sealed class StreamSegments
         var samples=new short[audio.Count+padding];
         audio.CopyTo(samples);
         send(new SpeechStep{Segment=sequence,Start=firstVoice,LastVoice=lastVoice,Captured=Now,
-             Final=final,Continuous=continuous,Samples=samples});
+             Final=final,Continuous=continuous,Sustained=sustained,Samples=samples});
     }
     void Finish(bool cut)
     {
@@ -218,7 +233,7 @@ internal sealed class StreamSegments
         // word. Keep 64 ms of real sound as context only at that limit.
         // The pre-roll is not counted as new speech or a second onset.
         bool overlap=(balanced || streaming) && cut && count>=(flexible?275:Max);
-        beforeCut=cut;active=quiet=count=filled=weak=0;
+        beforeCut=cut;sustained=false;active=quiet=count=filled=weak=0;
         if(overlap)audio.RemoveRange(0,audio.Count-2*N);
         else audio.Clear();
     }
@@ -246,10 +261,12 @@ internal sealed class StreamSegments
             if(!idle)return;
             if(silent>=8)End(silent);
             else if(frames>=Window+PreRoll){
-                TrySend(frames-PreRoll);
-                Array.Copy(pcm,(frames-PreRoll)*N,pcm,0,PreRoll*N);
-                Array.Copy(evidence,frames-PreRoll,evidence,0,PreRoll);
-                frames=PreRoll;
+                // A rejected window may end with the start of a new line.
+                // Slide by half a window only over audio never sent to ASR.
+                int keep=TrySend(frames-PreRoll)?PreRoll:PreRoll+Window/2;
+                Array.Copy(pcm,(frames-keep)*N,pcm,0,keep*N);
+                Array.Copy(evidence,frames-keep,evidence,0,keep);
+                frames=keep;
                 silent=Math.Min(silent,frames);
             }
         }
@@ -260,9 +277,9 @@ internal sealed class StreamSegments
             frames=silent=0;
         }
 
-        void TrySend(int length)
+        bool TrySend(int length)
         {
-            if(length<Minimum)return;
+            if(length<Minimum)return false;
             int loud=0,hits=0,first=0,second=0;
             for(int i=0;i<length;i++){
                 if(evidence[i]>0)loud++;
@@ -274,12 +291,13 @@ internal sealed class StreamSegments
             }
             // Demand evidence across the window. A single burst straddling
             // the midpoint must not qualify a bed of background noise.
-            if(loud*5<length*4 || hits<14 || first<4 || second<4)return;
+            if(loud*5<length*4 || hits<14 || first<4 || second<4)return false;
             var samples=new short[length*N];
             Array.Copy(pcm,samples,samples.Length);
             long start=end-frames*FrameMs;
             send(new SpeechStep{Segment=NewId(),Start=start,LastVoice=start+length*FrameMs,
                  Captured=Now,Final=true,Supplemental=true,Samples=samples});
+            return true;
         }
     }
 }

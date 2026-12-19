@@ -28,7 +28,7 @@
 | --- | --- | --- |
 | 选了流式却只出定稿 | `CaptionService.cs`、`Streaming.cs`、`LazySpeech.cs` | 共用要求 LazyTyper 运行、本地接口可用且型号匹配（区分 Q4/Q8）。共用流式会反复提交当前语段的累积音频，允许整行回改。短句可能直接定稿。共用的平衡、整句和旧版分段接口仍只返回分段定稿。共用失效时回退到可用的独立 R2T2。 |
 | 英语设置下日语原文夹中文 | `CaptionLanguages.cs`、`R2Decoder.cs`、`Streaming.cs` | R2T2 的英语提示可能让模型直接翻译日语。逐段判断开头，复听不能改写已确认的前缀。用同一段合成日语对照英语、日语和自动识别，保留日语汉字、英文专名及仅原文模式。 |
-| 自动识别时声波仍在动，字幕不换 | `StreamSegments.cs`、`Streaming.cs`、`R2Decoder.cs` | 对照 `step`、`supplemental`、`asr_empty`、`asr_retry`、`asr_recovered`、`words` 和 `paint`，区分未切出语段、空稿和未上屏。自动流式补听只取未被常规听写占用的音频。用 `SongGateSmoke` 检查弱歌声、静音、噪声和起声回看，用 `CheckMixedSpeech`、`CheckAutoRetry` 和 `LanguageSmoke.CheckTranscripts` 检查换语种、语言标签和空稿重试。新段先自动判断，复听不得覆盖稳定前缀或把上段原话带进下段。 |
+| 自动识别时声波仍在动，字幕不换 | `StreamSegments.cs`、`Streaming.cs`、`R2Decoder.cs` | 对照 `step`、`supplemental`、`asr_empty`、`asr_retry`、`asr_recovered`、`words` 和 `paint`，区分未切出语段、空稿和未上屏。自动流式只回看未提交的音频。独立听写遇到持续伴奏时核对 `asr_kana`，明确英语、无声和普通对话的首次停顿不应触发日语改写或额外等候。用 `SongGateSmoke` 检查间奏后起唱、普通停顿、静音及未提交的尾音回看，用 `CheckMixedSpeech`、`CheckAutoRetry` 和 `LanguageSmoke.CheckTranscripts` 检查换语种、语言标签和空稿重试。新段先自动判断，复听不得覆盖稳定前缀或把上段原话带进下段。 |
 | 播放中反复提示准备 R2T2 | `CaptionService.cs`、`PhrasePacer.cs` | 区分听写回退与翻译模型加载。对照 `shared_fallback`、`r2_load`、`handoff_final`、`shared_resumed`。退避期满还要检查 Chrome 是否持续安静，不能把人声分数低当作停播。用 `SessionSmoke` 检查自动切换保留末句、待显示旧帧失效、无采样时恢复和主动重扫。接手空稿只允许同一浏览器、相邻会话内的新鲜语段补听一次。 |
 | 独立听写积压 | `StreamSegments.cs`、`Streaming.cs` | 新采样覆盖的旧预览可合并，遇到定稿即停止合并。保留完整解码上下文，慢设备也应有机会显示预览。 |
 | 开头漏掉几句 | `CaptionService.cs`、`LocalQwen.cs` | 两条路径都在采集前预热翻译模型。分别检查首次推理耗时、音频队列溢出和字幕队列丢帧。 |
@@ -73,7 +73,7 @@
 - 独立 R2T2 和共用流式按 [实测步骤](README.md#在播放时测量延迟) 使用 `--measure` 和 `.\scripts\summarize-latency.ps1`。`onsetToFirstHan` 包含直接定稿。`final=0` 也可能是已完成的 `PhraseEnd`，缺乏区分依据时注明无法统计可修订预览。
 - 共用平衡、整句及旧版分段回退缺少 `ready` 和 `step` 事件。另记分段、MCP 返回、翻译和上屏时刻，只记录时序和长度。
 - 验证 Chrome 时，用隔离的 Chrome 进程播放同一份合成音频，按测试进程树捕获。先确认有非静音采样，再逐句对照上屏。把连续回放、否定、数字和普通对话混排，检查改字和话题切换。对比时区分音频标注起点和带回看的 VAD 起点，另记首句冷启动。
-- 复测歌曲时固定播放起点和倍速，单独运行待测实例，覆盖回退周期和停播后的恢复。区分补听窗口、非空定稿、队列变化和实际绘制。重叠片段不能当成独立歌词句数，非空率不能代替歌词准确率。
+- 复测歌曲时固定播放起点和倍速，单独运行待测实例，覆盖回退周期和停播后的恢复。先核对间奏和起唱位置，用同一份内存采样对照原文，再改变起始帧复查。用公开歌词比对时注明范围和归一化方法，勿将歌词写入程序或测试。区分补听窗口、非空定稿、队列变化和实际绘制。重叠片段不能当成独立歌词句数，非空率不能代替歌词准确率。
 
 ## 模型与交付
 

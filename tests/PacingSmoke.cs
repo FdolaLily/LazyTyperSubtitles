@@ -227,10 +227,11 @@ internal static class PacingSmoke
         var calls=new List<string>();
         var answers=new Queue<string>(new[]{"Hello","Hello, everyone.","ねえ、你的行李还在这里。","ねえ、荷物はここだよ。",
             "明日は晴れ","明日は晴れです。","Try again."});
-        var speech=new CaptionService.SharedRecognition("en",(audio,hint)=>{
+        Func<short[],string,string> listen=(audio,hint)=>{
             calls.Add(hint);
             return answers.Dequeue();
-        });
+        };
+        var speech=new CaptionService.SharedRecognition("en",listen);
         Func<int,bool,SpeechStep> window=(id,final)=>new SpeechStep{Segment=id,Final=final,Samples=Frames(42,1700)};
         Check(speech.Transcribe(window(1,false))=="Hello" && speech.Transcribe(window(1,true))=="Hello, everyone." &&
             calls.SequenceEqual(new[]{"auto","en"}),"R2T2 checks each onset before applying English");
@@ -244,10 +245,7 @@ internal static class PacingSmoke
         answers=new Queue<string>(new[]{"Hello.","明日は晴れ。","駅に着き","", "駅に着きました。",
             "language Japanese,English<asr_text>次は Central Station。","","","Back again.",
             "Bonjour","","明日は","","",""});
-        speech=new CaptionService.SharedRecognition("auto",(audio,hint)=>{
-            calls.Add(hint);
-            return answers.Dequeue();
-        });
+        speech=new CaptionService.SharedRecognition("auto",listen);
         var queue=new CaptionQueue();
         queue.Configure("stream",0);
         for(int i=1;i<=7;i++){
@@ -269,6 +267,24 @@ internal static class PacingSmoke
         Check(!speech.Stalled,"a draft is not another empty final");
         speech.Transcribe(window(10,true));
         Check(speech.Stalled && answers.Count==0,"empty replies cannot indefinitely hold a shared session open");
+
+        const string draft="出かけよう Ready to go";
+        calls.Clear();
+        answers=new Queue<string>(new[]{draft,"",draft+" now.","Back again.",draft,"Ready to go.","あ Ready to go",""});
+        speech=new CaptionService.SharedRecognition("auto",listen);
+        Check(speech.Transcribe(window(1,false))==draft && speech.Transcribe(window(1,true))==draft+" now." &&
+            speech.Transcribe(window(2,true))=="Back again." && calls.SequenceEqual(new[]{"auto","auto","ja","auto"}),
+            "mixed draft can rescue an empty final without priming the next segment");
+        calls.Clear();
+        Check(speech.Transcribe(window(3,false))==draft && speech.Transcribe(window(3,true))=="Ready to go." &&
+            speech.Transcribe(window(4,false))=="あ Ready to go" && speech.Transcribe(window(4,true))=="" &&
+            calls.Count==4 && calls.All(h=>h=="auto") && answers.Count==0,
+            "keep a nonempty final and ignore a lone kana in a mixed draft");
+        calls.Clear();
+        answers=new Queue<string>(new[]{draft,"","Ready to go."});
+        speech=new CaptionService.SharedRecognition("en",listen);
+        Check(speech.Transcribe(window(1,false))==draft && speech.Transcribe(window(1,true))=="Ready to go." &&
+            calls.SequenceEqual(new[]{"auto","auto","en"}),"explicit English keeps its own retry language");
     }
 
     static void CheckAutoRetry()

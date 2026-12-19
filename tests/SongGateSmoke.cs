@@ -90,10 +90,69 @@ internal static class SongGateSmoke
             feed.Push(16,.24f);
             feed.Push(76,.02f);
             Require(feed.Steps.Count==0,"one centered burst is not sustained singing");
+
+            feed=new Feed(shared);
+            feed.Push(78,.01f,800);
+            feed.Push(84,.15f,900);
+            Require(feed.Steps.Count==0,"no singing inferred from the second half alone");
+            feed.Push(78,.15f,1000);
+            var tail=feed.Steps.Single();
+            Require(tail.Supplemental && tail.Start==78*32 && tail.Samples.Length==156*512 &&
+                tail.Samples.Count(x=>x==900)==84*512 && tail.Samples.Count(x=>x==1000)==72*512,
+                "retain only unsubmitted audio after a rejected window");
+            feed.Push(24,.85f,1300);
+            feed.Push(8,0,0);
+            Require(feed.Steps.Last().Final && feed.Steps.Last().Samples.Count(x=>x==1000)==6*512 &&
+                feed.Steps.Last().Samples.Count(x=>x==1300)==24*512,"no duplicate after sliding the weak window");
         }
+        CheckSinging();
         foreach(var feed in new[]{new Feed(true,"stream",false),new Feed(false,"balanced"),new Feed(false,"sentence")}){
             feed.Push(200,.20f);
             Require(feed.Steps.Count==0,"other modes and explicit languages retain their thresholds");
         }
+    }
+
+    static void CheckSinging()
+    {
+        var song=new Feed(false);
+        song.Push(160,.01f);
+        song.Push(20,.9f,1300);
+        song.Push(10,.18f,1000);
+        Require(song.Steps.Count>0 && song.Steps.All(s=>!s.Final && s.Sustained),
+            "keep previews during a short dip after an instrumental passage");
+        song.Push(34,.85f,1500);
+        song.Push(8,0,0);
+        var line=song.Steps.Single(s=>s.Final);
+        Require(line.Samples.Count(x=>x==1300)==20*512 && line.Samples.Count(x=>x==1500)==34*512 &&
+            line.Samples.Count(x=>x==1000)==10*512,"the complete sung onset survives as one final");
+
+        var ordinary=new Feed(false);
+        ordinary.Push(30,.9f);
+        ordinary.Push(8,.2f);
+        Require(ordinary.Steps.Last().Final && !ordinary.Steps.Last().Sustained,
+            "a single dip at the end of clear speech never extends it");
+        var independent=new Feed(false);
+        foreach(var speech in new[]{independent,new Feed(true),new Feed(false,"balanced"),
+            new Feed(false,"stream",false)}){
+            speech.Push(46,.12f);
+            speech.Push(20,.9f,1300);
+            speech.Push(8,.02f);
+            Require(speech.Steps.Count(s=>s.Final)==1,"a loss of voice evidence still ends the line");
+            speech.Push(20,.9f,1700);
+            speech.Push(10,.2f);
+            Require(speech.Steps.Last().Final==(speech!=independent) &&
+                speech.Steps.Last().Sustained==(speech==independent),"bridge only sustained automatic independent streams");
+            if(speech==independent){
+                speech.Push(22,.2f);
+                Require(speech.Steps.Last().Final,"bounded wait for the next sung word");
+            }
+        }
+        var gap=new Feed(false);
+        gap.Push(120,.12f);
+        gap.Time+=300;
+        gap.Push(20,.88f);
+        gap.Push(8,.15f);
+        Require(gap.Steps.Last().Final && !gap.Steps.Last().Sustained,
+            "do not carry soundtrack evidence across a seek");
     }
 }

@@ -41,6 +41,8 @@ public sealed class R2Decoder : IDisposable
     readonly R2Encoder encoder;
     int previousLength;
     bool disposed, finished, balancedEnglish, streamEnglish, racing, preferEnglish=true;
+    int kanaCheckSamples;
+    internal bool AcceptedJapanese { get; private set; }
     string stable = "", preview = "", language = "";
     public string Preview { get { lock (gate) return preview; } }
     internal string Language { get { lock (gate) return language; } }
@@ -59,13 +61,15 @@ public sealed class R2Decoder : IDisposable
         return Update(accumulated16kMonoPcm,final,null,false,out retried);
     }
 
-    internal string Update(short[] accumulated16kMonoPcm, bool final, string retryCode, bool supplemental, out bool retried)
+    internal string Update(short[] accumulated16kMonoPcm, bool final, string retryCode, bool supplemental, out bool retried,
+        bool sustained=false)
     {
         retried=false;
         if (accumulated16kMonoPcm == null) throw new ArgumentNullException("accumulated16kMonoPcm");
         lock (gate)
         {
             if (disposed) throw new ObjectDisposedException("R2Decoder");
+            AcceptedJapanese=false;
             int n = accumulated16kMonoPcm.Length;
             if (n < previousLength || (finished && n > previousLength))
                 throw new InvalidOperationException("Reset the decoder before starting a new utterance.");
@@ -81,7 +85,27 @@ public sealed class R2Decoder : IDisposable
                     bool detecting=language.Length==0;
                     int reserve=language=="English" || detecting
                         ? (balancedEnglish ? (racing?6:4) : streamEnglish ? 3 : 1) : 1;
-                    string committed = lm.R2Continue(features, stable, final, ref language, out hypothesis,reserve,racing);
+                    // A backing track can make automatic ASR alternate between
+                    // no speech and English while the singer is using Japanese.
+                    // Check the audio header before accepting the first prefix.
+                    // If the early check yielded too little text, allow one
+                    // more at three seconds, while everything is revisable.
+                    bool probe=(sustained || supplemental) && streamEnglish && !preferEnglish && !racing &&
+                        detecting && stable.Length==0 && n>=20800 &&
+                        (kanaCheckSamples==0 || (kanaCheckSamples<40000 && n>=48000));
+                    string committed = lm.R2Continue(features, stable, final, ref language, out hypothesis,reserve,racing,false,probe);
+                    if(probe && lm.JapaneseAlternative && (language=="" || language=="English") &&
+                        !CaptionLanguages.ClearJapanese(hypothesis)){
+                        kanaCheckSamples=n;
+                        string hint="Japanese",revised;
+                        string prefix=lm.R2Continue(features,"",final,ref hint,out revised,reserve,false);
+                        if(CaptionLanguages.JapaneseCue(revised,3) && CaptionService.AutoRetry.Plausible(revised,"ja")){
+                            AcceptedJapanese=true;
+                            language=hint;
+                            committed=prefix;
+                            hypothesis=revised;
+                        }
+                    }
                     // A forced English prefix can produce translations even
                     // before the first word. Probe only until the script settles.
                     bool englishOnset=preferEnglish && detecting && CaptionLanguages.EnglishOnset(hypothesis);
@@ -149,6 +173,8 @@ public sealed class R2Decoder : IDisposable
             balancedEnglish=mode=="balanced" && (source=="en" || source=="auto");
             streamEnglish=mode=="stream" && (source=="en" || source=="auto");
             racing=(balancedEnglish || streamEnglish) && raceContext;
+            kanaCheckSamples=0;
+            AcceptedJapanese=false;
             previousLength = 0;
             stable = preview = "";
             finished = false;
@@ -246,6 +272,22 @@ public sealed partial class LocalQwen
     }
 
     [DllImport(L, CallingConvention=C)] static extern IntPtr llama_get_logits_ith(IntPtr context,int index);
+    internal bool JapaneseAlternative { get; private set; }
+    // Only consider a second reading for an uncertain sound. Compare
+    // alternatives at the language token, never at a transcript token.
+    internal static bool AmbiguousJapanese(float none,float english,float japanese,float chinese,float korean)
+    {
+        // Veto both clear English and an overwhelming no-speech score.
+        return english>=none-8 && english<=none+3 && japanese>=Math.Max(chinese,korean)+2;
+    }
+    float R2Score(IntPtr logits,string word)
+    {
+        int[] ids=R2Tokens(" "+word,false,false);
+        if(ids.Length!=1 || ids[0]<0)return float.NaN;
+        var value=new float[1];
+        Marshal.Copy(IntPtr.Add(logits,ids[0]*sizeof(float)),value,0,1);
+        return value[0];
+    }
     // A weak musical window can yield "language None" even with vocals.
     // Compare the model's supported language tokens after the same audio.
     // Use recent context only to resolve a close choice. Do not pick a
@@ -256,21 +298,18 @@ public sealed partial class LocalQwen
         if(logits==IntPtr.Zero)return recent;
         string best="";
         float score=float.NegativeInfinity;
-        var value=new float[1];
         foreach(string code in CaptionLanguages.R2Languages()){
             if(code=="auto")continue;
             string name=CaptionLanguages.AsrName(code);
-            int[] ids=R2Tokens(" "+name,false,false);
-            if(ids.Length!=1 || ids[0]<0)continue;
-            Marshal.Copy(IntPtr.Add(logits,ids[0]*sizeof(float)),value,0,1);
-            float candidate=value[0]+(name==recent?1f:0);
+            float candidate=R2Score(logits,name)+(name==recent?1f:0);
             if(candidate>score){best=name;score=candidate;}
         }
         return best;
     }
 
-    internal string R2Continue(float[] features, string stable, bool final, ref string language, out string hypothesis,int reserve,bool racing,bool selectLanguage=false)
+    internal string R2Continue(float[] features, string stable, bool final, ref string language, out string hypothesis,int reserve,bool racing,bool selectLanguage=false,bool probe=false)
     {
+        JapaneseAlternative=false;
         int dim = llama_model_n_embd_inp(model);
         if (dim <= 0 || features.Length % dim != 0) throw new InvalidDataException("R2T2 embedding size mismatch.");
         int rows = features.Length / dim;
@@ -302,6 +341,13 @@ public sealed partial class LocalQwen
         {
             int token = llama_sampler_sample(sampler, context, -1);
             if (token < 0 || llama_vocab_is_eog(vocab, token) != 0 || token == 91) break; // "|" = wait
+            if(probe && n==1 && R2Text(ids,1)=="language"){
+                string label=R2Text(new[]{token},1).Trim();
+                IntPtr logits=llama_get_logits_ith(context,-1);
+                if((label=="None" || label=="English") && logits!=IntPtr.Zero)
+                    JapaneseAlternative=AmbiguousJapanese(R2Score(logits,"None"),R2Score(logits,"English"),
+                        R2Score(logits,"Japanese"),R2Score(logits,"Chinese"),R2Score(logits,"Korean"));
+            }
             ids[n++] = token;
             Marshal.WriteInt32(buffer, token);
             Decode(1);

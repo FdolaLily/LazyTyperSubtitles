@@ -24,6 +24,17 @@ internal static class LanguageSmoke
 
     static void CheckTranscripts()
     {
+        Check(LocalQwen.AmbiguousJapanese(20,21,17,13,14) &&
+            !LocalQwen.AmbiguousJapanese(30,12,8,5,4) &&
+            !LocalQwen.AmbiguousJapanese(20,27,18,13,14) &&
+            !LocalQwen.AmbiguousJapanese(20,21,15,14,11) &&
+            !LocalQwen.AmbiguousJapanese(20,21,15,11,14) &&
+            !LocalQwen.AmbiguousJapanese(20,21,float.NaN,13,14),
+            "require uncertain English and distinct Japanese evidence before checking a sung onset");
+        Check(CaptionLanguages.JapaneseCue("ゆっくり Stand by",3) &&
+            !CaptionLanguages.JapaneseCue("駅の West Gate",3) &&
+            !CaptionLanguages.JapaneseCue("この先は你的车",3),
+            "a Japanese alternative needs several kana without script conflicts");
         string language;
         Check(LocalQwen.ParseTranscript("language Japanese<asr_text> 東京駅",out language)=="東京駅" &&
             language=="Japanese","Single ASR language tag");

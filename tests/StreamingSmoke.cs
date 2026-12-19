@@ -148,6 +148,10 @@ class StreamingSmoke
             string speech=decoder.Update(SpeechSmoke.MakeClip(),true,"ja",false,out retried);
             if(retried || !Regex.IsMatch(speech,"(?i)hello.*game"))
                 throw new InvalidOperationException("Recent language must never override clear English.");
+            decoder.Reset("auto");
+            speech=decoder.Update(SpeechSmoke.MakeClip(),true,"ja",false,out retried,true);
+            if(decoder.AcceptedJapanese || retried || !Regex.IsMatch(speech,"(?i)hello.*game"))
+                throw new InvalidOperationException("Sustained audio must preserve a clear switch to English.");
             Console.WriteLine("Automatic retry and new language onset passed.");
             CheckClip(decoder,english,"en",false);
             CheckClip(decoder,english,"auto",false);

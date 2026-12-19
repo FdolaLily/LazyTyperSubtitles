@@ -106,6 +106,9 @@ public sealed partial class CaptionService
                 hadDraft=true;
                 string code=CaptionLanguages.PhraseSource("auto",detected,text);
                 fallback=code=="auto"?null:code;
+                // Keep a bilingual draft in auto. Several kana can still guide
+                // a single retry if the final for this same clip is empty.
+                if(source=="auto" && code=="auto" && CaptionLanguages.JapaneseCue(text,2))fallback="ja";
                 if(source=="en")hint=CaptionLanguages.EnglishOnset(text)?"en":code=="ja"?"ja":"auto";
             }
             if(step.Final){
@@ -249,7 +252,8 @@ public sealed partial class CaptionService
                     }
                     string retry=p.Source=="auto" ? recent.Hint(step) : null;
                     bool retried;
-                    string stable=recognizer.Update(step.Samples,step.Final,retry,step.Supplemental,out retried);
+                    string stable=recognizer.Update(step.Samples,step.Final,retry,step.Supplemental,out retried,step.Sustained);
+                    if(recognizer.AcceptedJapanese)LatencyProbe.Note("asr_kana",step,recognizer.Preview.Length);
                     step.Samples=null;
                     step.AsrDone=StreamSegments.Now;
                     if(!Active(epoch))break;

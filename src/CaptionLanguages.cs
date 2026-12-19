@@ -93,6 +93,11 @@ internal static class CaptionLanguages
         return Kana.IsMatch(text) && !MixedJapanese(text);
     }
 
+    internal static bool JapaneseCue(string text,int minimum)
+    {
+        return Kana.Matches(text).Count>=minimum && !MixedJapanese(text);
+    }
+
     // R2 labels use English names. Segmented MCP results contain text only.
     // A missing label or "English" sometimes accompanies a Chinese transcript.
     // Require evidence beyond the Han script, which is shared with Japanese.
