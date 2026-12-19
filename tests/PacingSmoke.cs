@@ -58,10 +58,28 @@ internal static class PacingSmoke
             "Watch those front tyres now, Lewis. ".Length,"radio call stays with the message");
         Check(CaptionPhrases.Boundary("Norris makes the pass and on lap seven moves up into second place.","en")==
             "Norris makes the pass ".Length,"keep lap number with action");
+        foreach(var sample in new[]{
+            new {Text="In the final few minutes of the race the leader did not go into the pits",Keep="did not go"},
+            new {Text="Coming out of the final corner Lewis Hamilton leads by half a second over Lando Norris",Keep="by half a second"},
+            new {Text="He has closed the time gap by two tenths of a second on the last lap",Keep="by two tenths of a second"},
+            new {Text="George Russell is falling further behind the race leader by point five seconds per lap",Keep="by point five seconds"}
+        }){
+            var parts=new CaptionPhrases().Read(Step(5,true),sample.Text,"en",true).ToArray();
+            Check(parts.Length>=2 && parts.All(x=>x.Text.Split(' ').Length<=14) &&
+                String.Join(" ",parts.Select(x=>x.Text))==sample.Text && parts.Any(x=>x.Text.Contains(sample.Keep)),
+                "length fallback preserves "+sample.Keep);
+        }
         var context=new RacingContext();
         Check(!context.Begin(0),"no initial racing bias");
         context.End(100,"Press F1 to open the help window.");
         Check(!context.Begin(200),"a keyboard shortcut is not commentary");
+        Check(RacingContext.Matches("Down the straight into turn one.") &&
+            !RacingContext.Matches("Go straight into the next street."),"a racing straight needs a corner cue");
+        Check(RacingContext.DriverName("behind Max Fairtappen",true)=="behind Max Verstappen" &&
+            RacingContext.DriverName("Max Fairtappen",false)=="Max Fairtappen" &&
+            RacingContext.DriverName("Fair tapin",true)=="Fair tapin" &&
+            RacingContext.DriverName("Max Ferguson",true)=="Max Ferguson",
+            "correct only a close full driver name in racing context");
         context.End(400,"The Grand Prix starts soon.");
         Check(context.Begin(600) && !context.Begin(4901) && !context.Begin(4950),
             "a pause clears the vocabulary");
@@ -90,7 +108,7 @@ internal static class PacingSmoke
     static void CheckBoundaries()
     {
         var steps=new List<SpeechStep>();
-        var detector=new StreamSegments(steps.Add,null,true);
+        var detector=new StreamSegments(steps.Add,null,"balanced");
         detector.Append(Frames(10,1400),0);
         detector.Append(Frames(10,900),230);
         detector.Append(Frames(8,0),240);
@@ -106,7 +124,7 @@ internal static class PacingSmoke
         detector.Append(Frames(4,0),280);
         Check(!steps.Any(s=>s.Final),"same short gap cannot cut an onset");
         steps.Clear();
-        detector=new StreamSegments(steps.Add,null,true);
+        detector=new StreamSegments(steps.Add,null,"balanced");
         var continuous=Frames(90,20000).Concat(Frames(2,400)).Concat(Frames(45,20000)).Concat(Frames(8,0)).ToArray();
         detector.Append(continuous,5000);
         finals=steps.Where(s=>s.Final).ToList();
@@ -118,9 +136,33 @@ internal static class PacingSmoke
             .SequenceEqual(g.Select(s=>s.Samples.Length).OrderBy(n=>n))),"decoder windows never shrink");
         steps.Clear();
         new StreamSegments(steps.Add,null).Append(continuous,5000);
-        Check(steps.Count(s=>s.Final)==1,"no change to other modes at a volume dip");
+        Check(steps.Count(s=>s.Final)==1,"no change to sentence mode at a volume dip");
         steps.Clear();
-        detector=new StreamSegments(steps.Add,null,true);
+        new StreamSegments(steps.Add,null,"stream").Append(continuous,5000);
+        finals=steps.Where(s=>s.Final).ToList();
+        Check(finals.Count==2 && finals[1].Continuous &&
+            finals[0].Samples.Take(91*512).Concat(finals[1].Samples).SequenceEqual(continuous),
+            "stream prefers a quiet dip over a hard cut through the next word");
+        steps.Clear();
+        var edge=Frames(100,1900).Concat(Frames(45,1800)).Concat(Frames(8,0)).ToArray();
+        for(int i=100*512-200;i<100*512+200;i++)edge[i]=10;
+        new StreamSegments(steps.Add,null,"stream").Append(edge,5000);
+        finals=steps.Where(s=>s.Final).ToList();
+        Check(finals.Count==2 && finals[1].Continuous &&
+            finals[0].Samples.Take(100*512).Concat(finals[1].Samples).SequenceEqual(edge),
+            "quiet samples across two voiced frames leave both sides of a replay intact");
+        steps.Clear();
+        detector=new StreamSegments(steps.Add,null,"stream");
+        var ending=Frames(8,1400).Concat(Enumerable.Repeat((short)1700,239)).ToArray();
+        detector.Append(ending,0);
+        detector.Append(Frames(10,900),230);
+        detector.Append(Frames(8,0),240);
+        finals=steps.Where(s=>s.Final).ToList();
+        Check(finals.Count==2 && finals[0].Samples.Take(ending.Length).SequenceEqual(ending) &&
+            finals[0].Samples.Length==ending.Length+6*512 && finals[0].Samples.Skip(ending.Length).All(x=>x==0) &&
+            finals[1].Samples.All(x=>x!=1700),"keep the last partial PCM frame exactly once at playback stop");
+        steps.Clear();
+        detector=new StreamSegments(steps.Add,null,"balanced");
         detector.Append(Frames(175,1800),5600);
         detector.Append(Frames(10,1000),5700);
         detector.Append(Frames(8,0),5800);
@@ -132,6 +174,19 @@ internal static class PacingSmoke
     }
     static void CheckSharedSpeech()
     {
+        var steps=new List<SpeechStep>();
+        var detector=new StreamSegments(steps.Add,null,"stream",true,true);
+        detector.Append(Frames(19,1600),0);
+        Check(steps.Count==0,"shared stream waits for the first 640 ms of context");
+        detector.Append(Frames(30,1800),100);
+        Check(steps.Count==2 && steps[0].Samples.Length==20*512 &&
+            steps[1].Samples.Take(20*512).SequenceEqual(steps[0].Samples),
+            "MCP gets bounded cumulative previews, never isolated fragments of a name");
+        detector.Append(Frames(8,0),180);
+        Check(steps.Count==3 && steps.Last().Final && steps.All(s=>s.Segment==steps[0].Segment) &&
+            steps.Last().Samples.Take(36*512).SequenceEqual(steps[1].Samples),
+            "a quiet tail triggers a full shared final without a redundant preview");
+        // A legacy host without a matching R2T2 pair still takes independent clips.
         var clips=new List<short[]>();
         var fast=new Utterances(clips.Add,true);
         var standard=new Utterances(clips.Add);
@@ -287,6 +342,9 @@ internal static class PacingSmoke
         q.Offer("撤退","Get back",Step(7,true));
         Check(q.Take(7070)==null && q.Take(7400)!=null,"longer hold for long phrases");
         Check(PhrasePacer.Draft("Go","",250,0,"stream","en",0)=="Go","stream first word");
+        Check(PhrasePacer.Draft("The","",250,0,"stream","en",0)=="" &&
+            PhrasePacer.Draft("The rain","",410,0,"stream","en",0)=="The rain",
+            "skip an isolated article without delaying the noun");
         Check(PhrasePacer.Draft("Go","",250,0,"balanced","en",0)=="","balanced lets first word settle");
         Check(PhrasePacer.Draft("Go","Go",500,250,"stream","en",0)=="","no duplicate translations");
         Check(PhrasePacer.Draft("Go now","Go",450,199,"stream","en",0)=="","stream rate limit");
@@ -404,6 +462,19 @@ public sealed partial class CaptionService
         foreach(var phrase in new CaptionPhrases().Read(new SpeechStep(),"Go now. Stay","en",true,"Go now. Stay safe"))
             service.RenderPhrase(phrase,null,p,last,"English");
         check(shown.SequenceEqual(new[]{"Go now.","Stay safe"}),"new stream draft need not wait for the balanced interval");
+        shown.Clear();last=new TranslationState();
+        var open=new CaptionPhrases();
+        foreach(var phrase in open.Read(new SpeechStep(),"Take the next exit","en",true,"Take the next exit. Turn left"))
+            service.RenderPhrase(phrase,null,p,last,"English");
+        check(!open.HasParts && shown.Single()=="Take the next exit.","a draft cannot translate across a pending boundary");
+        foreach(var phrase in open.Read(new SpeechStep{Final=true},"Take the next exit. Turn right.","en",true))
+            service.RenderPhrase(phrase,null,p,last,"English");
+        check(shown.Last()=="Turn right.","a later word can still change before commitment");
+        string longLine="The team is ready in the pit lane and the drivers are preparing for the final lap of the race. "+
+            "The driver on the inside is moving up behind Max Verstappen but there is no room to pass before the corner.";
+        service.RenderPhrase(new CaptionPhrases.Phrase{Text=longLine,Step=new SpeechStep{Final=true}},
+            null,p,new TranslationState(),null);
+        check(shown.Last()==longLine,"full shared source-only final keeps the last words of a long window");
         service.Stop();
     }
 }

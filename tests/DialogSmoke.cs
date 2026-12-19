@@ -265,8 +265,12 @@ internal static class DialogSmoke
             share.Checked=true;
             Find<Button>(d,"字幕").PerformClick();
             Expect(!input.Items.Contains("粤语") && input.Text=="日语" &&
-                d.Controls.OfType<Label>().Any(l=>l.Visible && l.Text.Contains("无流式预览")),
+                d.Controls.OfType<Label>().Any(l=>l.Visible && l.Text.Contains("共用听写仅显示分段定稿")),
                 "Matching ASR shares recognition and retains the language list");
+            Find<Button>(d,"流式").PerformClick();
+            Expect(d.Controls.OfType<Label>().Any(l=>l.Visible && l.Text.Contains("共用听写先显示预览")),
+                "Shared preview is available in stream mode");
+            Find<Button>(d,"平衡").PerformClick();
             Find<Button>(d,"后台").PerformClick();
             share.Checked=false;
             Find<Button>(d,"字幕").PerformClick();

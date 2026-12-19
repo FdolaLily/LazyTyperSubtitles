@@ -229,7 +229,7 @@ public sealed partial class CaptionService {
                                                : "R2T2 加载失败。请在“模型”中重新选择听写目录或重新扫描");
                             continue;
                         }
-                        Recognition=sharing?"共用 LazyTyper · "+asr.ToUpperInvariant()+" 分段听写":
+                        Recognition=sharing?"共用 LazyTyper · "+asr.ToUpperInvariant()+(p.Mode=="stream"?" 流式预览":" 分段听写"):
                             stream==null?"LazyTyper 分段听写":asr.ToUpperInvariant()+" 流式听写";
                         IntPtr hwnd;int pid=Chrome(out hwnd);
                         if(pid==0){Status("请打开 Chrome 并播放视频");continue;}
@@ -241,6 +241,9 @@ public sealed partial class CaptionService {
                                 stream.Dispose();stream=null;
                                 LatencyProbe.Note("stream_error",null,0);
                             }
+                        }else if(sharing && p.Mode=="stream"){
+                            using(var speech=new LazySpeech(asr))
+                                StreamSession(pid,epoch,null,translator,files,p,speech);
                         }else CaptureSession(pid,epoch,translator,key,p,asr,sharing);
                         // Host availability can change without a settings edit.
                         // Reject queued callbacks from the previous capture.
@@ -259,6 +262,11 @@ public sealed partial class CaptionService {
         return !String.IsNullOrWhiteSpace(text) && text.Length<=550 &&
             Regex.IsMatch(text,@"[\p{L}\p{N}]") &&
             !Regex.IsMatch(text,@"(?:hot\s*words?\s*(?:list)?|热词(?:列表)?)\s*[:：]\s*[\[【]",RegexOptions.IgnoreCase);
+    }
+    void SharedUnavailable(int epoch){
+        if(!Active(epoch))return;
+        retrySharing=StreamSegments.Now+30000;
+        update("共用听写暂不可用，正在切回独立听写…","",false);
     }
     void CaptureSession(int pid,int epoch,LocalQwen translator,string revision,Preferences p,string asr,bool sharing){
         using(var speech=new LazySpeech(sharing?asr:null))
@@ -289,12 +297,8 @@ public sealed partial class CaptionService {
                     string text;
                     try {text=TrimRecognition(speech.Transcribe(clip,p.Source));}
                     catch(Exception){
-                        if(Active(epoch)){
-                            if(sharing){
-                                retrySharing=StreamSegments.Now+30000;
-                                update("共用听写暂不可用，正在切回独立听写…","",false);
-                            }else Status("听写连接中断，请确认 LazyTyper 已开启本地听写");
-                        }
+                        if(sharing)SharedUnavailable(epoch);
+                        else if(Active(epoch))Status("听写连接中断，请确认 LazyTyper 已开启本地听写");
                         return;
                     }
                     if(!Active(epoch))break;

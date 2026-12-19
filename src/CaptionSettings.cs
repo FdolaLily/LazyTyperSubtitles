@@ -127,7 +127,7 @@ internal sealed partial class CaptionSettings : Form
         Check(autoSleep,"后台自动休眠（60 秒）",values.AutoSleep,24,106,474);
         Hint(autoSleep,"隐藏或暂停满 60 秒后停止采集，释放字幕程序的模型显存。");
         Check(shareAsr,"优先共用 LazyTyper 听写模型",values.ShareAsr,24,150,474);
-        Hint(shareAsr,"同型号时共用听写，仅显示分段定稿。不可用时自动独立听写。\n翻译模型仍由字幕程序加载。");
+        Hint(shareAsr,"同型号时共用听写，流式模式可预览并修订。不可用时自动独立听写。\n翻译模型仍由字幕程序加载。");
     }
 
     void Page(int index)
@@ -190,7 +190,8 @@ internal sealed partial class CaptionSettings : Form
         LabelAt("显示模式",24,15,118);
         var explanation=LabelAt("",24,84,476,true);
         Action explainMode=delegate{
-            explanation.Text=values.ShareAsr && canShare?"共用听写仅显示定稿，无流式预览。可在“后台”关闭共用。":
+            explanation.Text=values.ShareAsr && canShare?
+                (values.Mode=="stream"?"共用听写先显示预览，随下文修订，停顿后定稿。":"共用听写仅显示分段定稿。选择流式可预览。"):
                 !streaming?"分段听写仅显示定稿。":
                 values.Mode=="stream"?"同句实时修订。拉高浮窗可同时阅读前几句。":
                 values.Mode=="balanced"?"按短语更新。":"仅显示整句定稿。";

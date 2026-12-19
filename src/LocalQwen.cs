@@ -354,6 +354,9 @@ public sealed partial class LocalQwen : IDisposable
             if (Regex.IsMatch(source, @"(?i)\boutside\b")) race += "around the outside 指走外线。被迫走外线的车手名听不清时用“对手”，不要猜测进站。";
             if (Regex.IsMatch(source, @"(?i)\bpast\b")) race += "past 其他车手指超越。";
             if (Regex.IsMatch(source, @"(?i)\btakes? the lead\b")) race += "take the lead 指取得领先。";
+            if (Regex.IsMatch(source, @"(?i)\bclos(?:e[sd]?|ing) the gap\b")) race += "close the gap 指缩小与前车的差距。";
+            if (Regex.IsMatch(source, @"(?i)\bon fresh t[yi]res\b")) race += "on fresh tyres 指使用新胎。";
+            if (Regex.IsMatch(source, @"(?i)\bready in the pit lane\b")) race += "in the pit lane 表示已经在维修区内。";
             if (Regex.IsMatch(source, @"(?i)\bbox\b")) race += "车队指令 box 指进站。";
             if (Regex.IsMatch(source, @"(?i)\bundercut\b")) race += "undercut 指提前进站抢位。";
             if (Regex.IsMatch(source, @"(?i)\bpole\b")) race += "pole 指杆位。";

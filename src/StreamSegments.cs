@@ -52,12 +52,16 @@ internal sealed class StreamSegments
     internal static int NewId(){return System.Threading.Interlocked.Increment(ref nextSegment);}
     int filled, quiet, active, count, sequence, due, weak;
     long firstVoice, lastVoice, arrival=-1;
-    readonly bool balanced, flexible;
+    readonly bool balanced, flexible, streaming, shared;
     double reference=160,previousLevel=1;
     bool continuous, beforeCut;
     public volatile int Meter;
-    internal StreamSegments(Action<SpeechStep> output,SpeechGate detector,bool balancedMode=false,bool allowExtension=false)
-    {send=output;gate=detector;balanced=balancedMode;flexible=balanced && gate!=null && allowExtension;}
+    internal StreamSegments(Action<SpeechStep> output,SpeechGate detector,string mode="sentence",bool allowExtension=false,
+        bool sharedStream=false)
+    {
+        send=output;gate=detector;balanced=mode=="balanced";flexible=balanced && gate!=null && allowExtension;
+        shared=sharedStream;streaming=mode=="stream";
+    }
     public void Append(short[] pcm)
     {
         Append(pcm,Now);
@@ -86,9 +90,27 @@ internal sealed class StreamSegments
     void FlushGap(long time)
     {
         if(arrival<0 || time-arrival<220)return;
-        if(count>0)Finish(false);
+        if(count>0){
+            // Chrome can stop between VAD frames. Keep this last fraction
+            // of real sound in the final, never in the next utterance.
+            for(int i=0;i<filled;i++)audio.Add(block[i]);
+            Finish(false);
+        }
         if(gate!=null)gate.Reset();
         audio.Clear();filled=quiet=Meter=0;arrival=-1;beforeCut=false;reference=160;
+    }
+    // A short pause may straddle two 32 ms frames, neither of which is
+    // quiet on average. Split only at their common edge, without moving
+    // samples which the decoder has already seen into a different window.
+    bool QuietEdge()
+    {
+        const int pause=24*16;
+        int limit=(int)(reference*.03);
+        int n=0;
+        while(n<pause && Math.Abs((int)audio[audio.Count-1-n])<=limit)n++;
+        if(n==0)return false;
+        for(int i=0;n<pause && Math.Abs((int)block[i])<=limit;i++)n++;
+        return n>=pause;
     }
     void Push(long time)
     {
@@ -106,11 +128,12 @@ internal sealed class StreamSegments
         // After 2.56 s, split between two soft frames if one is nearly
         // silent. Carry the second frame into the next window intact.
         double relative=level/reference;
-        if(balanced && count>=80 && voice && relative<.10 && previousLevel<.10 &&
-            Math.Min(relative,previousLevel)<.04)Finish(true);
+        if((balanced || streaming) && count>=80 && voice &&
+            ((relative<.10 && previousLevel<.10 && Math.Min(relative,previousLevel)<.04) ||
+             (streaming && count>=94 && QuietEdge())))Finish(true);
         // Keep the dip as pre-roll. Lingering VAD confidence alone should
         // not start an empty continuation at the very end of playback.
-        if(balanced && count==0 && beforeCut && relative<.10)voice=false;
+        if((balanced || streaming) && count==0 && beforeCut && relative<.10)voice=false;
         previousLevel=relative;
         audio.AddRange(block);
         if(count==0)
@@ -124,7 +147,9 @@ internal sealed class StreamSegments
             // Timestamp the start of the detected frame, not when Score()
             // returned. Include up to 96 ms lookback for VAD reaction time.
             firstVoice=time-Math.Min(audio.Count/16,FrameMs+96);
-            due=8;
+            // The batch recognizer needs a little more context for the
+            // first verb and its object. Subsequent calls are 512 ms apart.
+            due=shared?20:8;
             continuous=beforeCut;
         }
         count++;
@@ -143,9 +168,11 @@ internal sealed class StreamSegments
         }
         if(count>=due && active>=3)
         {
-            Emit(false);
+            // MCP re-decodes the whole window on every request. Avoid a
+            // speculative call during a pause just before a likely final.
+            if(!shared || quiet==0)Emit(false);
             // 128 ms cadence for the onset. Later words can use longer blocks.
-            due=count+(count<32 ? 4 : count<80 ? 8 : 10);
+            due=count+(shared ? 16 : count<32 ? 4 : count<80 ? 8 : 10);
         }
     }
     void Emit(bool final)
@@ -153,7 +180,7 @@ internal sealed class StreamSegments
         // R2T2 may still be waiting for the last word at a brief dip or
         // forced cut. Pad only the decoder's copy, without waiting for or
         // borrowing samples from the following phrase.
-        int padding=balanced && final ? Math.Max(0,6-quiet)*N : 0;
+        int padding=(balanced || streaming) && final ? Math.Max(0,6-quiet)*N : 0;
         var samples=new short[audio.Count+padding];
         audio.CopyTo(samples);
         send(new SpeechStep{Segment=sequence,Start=firstVoice,LastVoice=lastVoice,Captured=Now,
@@ -165,7 +192,7 @@ internal sealed class StreamSegments
         // A hard limit can land inside the first syllable of the next
         // word. Keep 64 ms of real sound as context only at that limit.
         // The pre-roll is not counted as new speech or a second onset.
-        bool overlap=balanced && cut && count>=(flexible?275:Max);
+        bool overlap=(balanced || streaming) && cut && count>=(flexible?275:Max);
         beforeCut=cut;active=quiet=count=filled=weak=0;
         if(overlap)audio.RemoveRange(0,audio.Count-2*N);
         else audio.Clear();

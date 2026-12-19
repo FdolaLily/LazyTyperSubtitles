@@ -38,7 +38,7 @@ class StreamingSmoke
         var model=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"engine","silero_vad.onnx");
         using(var gate=new SpeechGate(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"engine","onnxruntime.dll"),model))
         {
-            var detector=new StreamSegments(steps.Add,gate,balanced,balanced);
+            var detector=new StreamSegments(steps.Add,gate,balanced?"balanced":"stream",true);
             detector.Append(new short[16000]);
             if(steps.Count>0)throw new InvalidOperationException("VAD opened on silence.");
             detector.Append(audio);
@@ -58,7 +58,7 @@ class StreamingSmoke
         var lines=new List<string>();
         int early=0;
         foreach(var group in steps.GroupBy(s=>s.Segment)){
-            decoder.Reset("en",balanced,balanced);
+            decoder.Reset("en",balanced?"balanced":"stream",balanced);
             var phrases=new CaptionPhrases();
             var segment=new List<string>();
             string stable="";
@@ -68,6 +68,9 @@ class StreamingSmoke
                     throw new InvalidOperationException("ASR revised committed text or echoed vocabulary.");
                 stable=next;
                 string preview=balanced?null:Regex.Replace(decoder.Preview,@"\s+"," ").Trim();
+                if(!balanced && !step.Final && stable.Length>0 && stable.Length<preview.Length &&
+                    Char.IsLetterOrDigit(stable[stable.Length-1]) && Char.IsLetterOrDigit(preview[stable.Length]))
+                    throw new InvalidOperationException("Streaming English committed half a word.");
                 foreach(var phrase in phrases.Read(step,stable,"en",true,preview)){
                     if(phrase.Step.Complete && phrase.Text.Length!=0){
                         segment.Add(phrase.Text);
@@ -96,7 +99,7 @@ class StreamingSmoke
             if(s.Segment!=segment){
                 previous="";segment=s.Segment;
                 if(source=="en")decoder.Reset();
-                else decoder.Reset(source,source=="auto",afterRace);
+                else decoder.Reset(source,source=="auto"?"balanced":"stream",afterRace);
                 if(decoder.Preview.Length!=0)throw new InvalidOperationException("Stale preview after reset.");
                 if(source=="auto" && decoder.Language.Length!=0)throw new InvalidOperationException("Stale language after reset.");
             }

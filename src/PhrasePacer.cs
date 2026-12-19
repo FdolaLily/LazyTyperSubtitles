@@ -39,6 +39,10 @@ internal static class PhrasePacer
         int hold=Hold(holdMs);
         if(mode=="stream"){
             if(!Content.IsMatch(text) || text==previous)return "";
+            // A lone article or pronoun is a poor basis for translation.
+            // Short answers and every final still bypass this check.
+            if(age<800 && previous.Length==0 && SpeechCleanup.Language(text,source)=="en" &&
+                Regex.IsMatch(text,@"(?i)^(?:a|an|the|he|she|they|we|it|and|but)[,.]?$"))return "";
             if(previous.Length!=0 && sinceLast<(hold==0?200:hold))return "";
             return text;
         }

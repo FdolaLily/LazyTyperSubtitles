@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -131,10 +132,10 @@ sealed partial class Subtitles
         if(disposing)ReleaseSurface();
         base.Dispose(disposing);
     }
-    static int HeightFor(Graphics g,string text,Font font,int width,StringFormat format)
+    static int HeightFor(Graphics g,string text,Font font,int width,StringFormat format,int height=10000)
     {
         return Math.Max((int)Math.Ceiling(font.GetHeight(g)),(int)Math.Ceiling(
-            g.MeasureString(text,font,new SizeF(width,10000),format).Height));
+            g.MeasureString(text,font,new SizeF(width,height),format).Height));
     }
     int CaptionSpace {get{return ClientSize.Height-ToolbarHeight-U(8);}}
     int CaptionWidth {get{return Math.Max(1,ClientSize.Width-2*U(18));}}
@@ -157,6 +158,7 @@ sealed partial class Subtitles
         internal int Main,Sub,Gap;
         internal int Height {get{return Main+Sub+Gap;}}
     }
+    readonly List<CaptionSize> historySizes=new List<CaptionSize>();
     CaptionSize MeasureCaption(Graphics g,StringFormat fmt,Font main,string text,string raw)
     {
         var size=new CaptionSize{Main=HeightFor(g,text,main,CaptionWidth,fmt)};
@@ -189,47 +191,72 @@ sealed partial class Subtitles
             var current=MeasureCaption(g,fmt,main,shown,speaking?original:null);
             // Only the active row may be shortened. Always reserve a full
             // line for each language before sharing the remaining height.
-            if(current.Height>space){
+            bool clipped=current.Height>space;
+            if(clipped){
                 int allowed=space-current.Gap;
                 int minFirst=(int)Math.Ceiling(main.GetHeight(g))+2;
                 int minSub=current.Sub>0?(int)Math.Ceiling(sourceFont.GetHeight(g))+2:0;
                 int sub=Math.Max(minSub,allowed*current.Sub/(current.Main+current.Sub));
-                current.Main=Math.Min(current.Main,Math.Max(minFirst,allowed-Math.Min(sub,current.Sub)));
-                current.Sub=Math.Min(current.Sub,Math.Max(0,allowed-current.Main));
-            }
-            int start=ToolbarHeight+U(4),top=start+space-current.Height;
-            // Anchor the live row at the bottom of a tall window. A compact
-            // window and status messages retain the centered single-row layout.
-            int minimum=(int)Math.Ceiling(main.GetHeight(g));
-            bool tall=speaking && top-start>=minimum+RowGap;
-            if(!tall)top=start+(space-current.Height)/2;
-            int offset=0;
-            var state=g.Save();
-            g.SetClip(new Rectangle(0,ToolbarHeight,ClientSize.Width,ClientSize.Height-ToolbarHeight));
-            if(tall){
-                int bottom=top-RowGap;
-                for(int i=0;i<captions.History.Count;i++){
-                    var previous=captions.History[i];
-                    var size=MeasureCaption(g,fmt,main,previous.Zh,previous.En);
-                    int y=bottom-size.Height;
-                    // Keep the outgoing row while it crosses the top edge.
-                    // At rest only whole pairs fit, never a stranded source.
-                    if(y<start && (offset==0 || bottom+offset<=start || y+current.Height+RowGap<start))break;
-                    if(i==0 && scrollAt>=0){
-                        double left=Math.Max(0,1-(StreamSegments.Now-scrollAt)/160.0);
-                        offset=(int)Math.Round((current.Height+RowGap)*left*left);
-                        entering=offset>current.Height-minimum/2;
-                    }
-                    int alpha=i==0?224:196;
-                    paint.DrawLine(g,previous.Zh,main,Color.FromArgb(alpha,primary),
-                        new RectangleF(inset,y+offset,w,size.Main),fmt);
-                    if(size.Sub>0)paint.DrawLine(g,previous.En,sourceFont,Color.FromArgb(alpha,source),
-                        new RectangleF(inset,y+offset+size.Main+size.Gap,w,size.Sub),fmt);
-                    bottom=y-RowGap;
+                int limit=Math.Max(minFirst,allowed-Math.Min(sub,current.Sub));
+                // GDI+ draws only whole lines. Use their actual heights so
+                // spare pixels don't become extra padding inside one language.
+                current.Main=HeightFor(g,shown,main,w,fmt,limit);
+                if(current.Sub>0){
+                    current.Sub=HeightFor(g,original,sourceFont,w,fmt,allowed-current.Main);
+                    if(allowed-current.Sub>limit)
+                        current.Main=HeightFor(g,shown,main,w,fmt,allowed-current.Sub);
                 }
             }
-            if(offset==0)StopScroll();
-            top+=offset;
+            // Measure the complete rows that fit before centering the stack.
+            // During a scroll keep the outgoing rows for the old layout too.
+            historySizes.Clear();
+            int used=current.Height,oldHeight=0,visible=0;
+            for(int i=0;speaking && !clipped && i<captions.History.Count;i++){
+                var previous=captions.History[i];
+                var size=MeasureCaption(g,fmt,main,previous.Zh,previous.En);
+                int height=oldHeight+(i==0?0:RowGap)+size.Height;
+                if(height>space)break;
+                if(height+RowGap+current.Height<=space){
+                    used=height+RowGap+current.Height;
+                    visible++;
+                }else if(scrollAt<0 || visible==0)break;
+                oldHeight=height;
+                historySizes.Add(size);
+            }
+            int panel=ClientSize.Height-ToolbarHeight;
+            int start=ToolbarHeight+(panel-used+1)/2;
+            int top=start+used-current.Height;
+            var state=g.Save();
+            if(scrollAt>=0 && visible>0){
+                // Interpolate both edges. When the stack grows, the previous
+                // rows start at their old center and move up only half a row.
+                double left=Math.Max(0,1-(StreamSegments.Now-scrollAt)/160.0);
+                left*=left;
+                int oldStart=ToolbarHeight+(panel-oldHeight+1)/2;
+                int oldBottom=oldStart+oldHeight;
+                int clipTop=start+(int)Math.Round((oldStart-start)*left);
+                int clipBottom=start+used+(int)Math.Round((oldBottom-start-used)*left);
+                top+=(int)Math.Round((oldBottom+RowGap-top)*left);
+                entering=clipBottom-top<main.GetHeight(g)/2;
+                g.SetClip(new Rectangle(0,clipTop,ClientSize.Width,clipBottom-clipTop));
+                if(left>0)visible=historySizes.Count;
+                else StopScroll();
+            }else{
+                StopScroll();
+                g.SetClip(new Rectangle(0,ToolbarHeight,ClientSize.Width,panel));
+            }
+            int bottom=top-RowGap;
+            for(int i=0;i<visible;i++){
+                var previous=captions.History[i];
+                var size=historySizes[i];
+                int y=bottom-size.Height;
+                int alpha=i==0?224:196;
+                paint.DrawLine(g,previous.Zh,main,Color.FromArgb(alpha,primary),
+                    new RectangleF(inset,y,w,size.Main),fmt);
+                if(size.Sub>0)paint.DrawLine(g,previous.En,sourceFont,Color.FromArgb(alpha,source),
+                    new RectangleF(inset,y+size.Main+size.Gap,w,size.Sub),fmt);
+                bottom=y-RowGap;
+            }
             paint.DrawLine(g,shown,main,primary,new RectangleF(inset,top,w,current.Main),fmt);
             if(current.Sub>0)paint.DrawLine(g,original,sourceFont,source,
                 new RectangleF(inset,top+current.Main+current.Gap,w,current.Sub),fmt);

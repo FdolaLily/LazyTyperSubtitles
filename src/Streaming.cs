@@ -38,7 +38,7 @@ public sealed partial class CaptionService
         return step;
     }
 
-    void StreamSession(int pid,int epoch,R2Decoder recognizer,LocalQwen translator,R2Files model,Preferences p)
+    void StreamSession(int pid,int epoch,R2Decoder recognizer,LocalQwen translator,R2Files model,Preferences p,LazySpeech shared=null)
     {
         using(var gate=OpenGate())
         using(var stop=CancellationTokenSource.CreateLinkedTokenSource(exit.Token))
@@ -62,7 +62,7 @@ public sealed partial class CaptionService
                     if(steps.TryTake(out old))LatencyProbe.Note("overrun",old,0);
                     steps.TryAdd(step);
                 }
-            },gate,p.Mode=="balanced",english);
+            },gate,p.Mode,english,shared!=null);
             streamMeter=detector;
             var capture=new Thread(new ThreadStart(delegate{
                 try{ChromeAudio.Capture(pid,block=>{
@@ -77,13 +77,14 @@ public sealed partial class CaptionService
             try{
                 var check=Stopwatch.StartNew();
                 int segment=-1;
+                bool racing=false;
                 var phrases=new CaptionPhrases();
                 var last=new TranslationState();
                 while(Active(epoch) && capture.IsAlive)
                 {
                     if(check.ElapsedMilliseconds>=1800){
                         check.Restart();
-                        if(ModelsChanged(model.Id,model.Revision))return;
+                        if(ModelsChanged(model.Id,model.Revision,shared!=null))return;
                     }
                     detector.Flush();
                     SpeechStep step;
@@ -92,8 +93,29 @@ public sealed partial class CaptionService
                     if(streaming)step=LatestStep(step,steps);
                     else if(!step.Final && steps.Count>0 && StreamSegments.Now-step.Captured>225)continue;
                     if(segment!=step.Segment){
-                        recognizer.Reset(p.Source,p.Mode=="balanced",race.Begin(step.Start));segment=step.Segment;
+                        racing=race.Begin(step.Start);
+                        if(recognizer!=null)recognizer.Reset(p.Source,p.Mode,racing);
+                        segment=step.Segment;
                         phrases=new CaptionPhrases();last=new TranslationState();
+                    }
+                    if(shared!=null){
+                        // MCP has no stable prefix. Keep the entire window
+                        // revisable, including a name heard at its beginning.
+                        string text;
+                        try{text=TrimRecognition(shared.Transcribe(step.Samples,p.Source));}
+                        catch(Exception){SharedUnavailable(epoch);return;}
+                        step.Samples=null;
+                        step.AsrDone=StreamSegments.Now;
+                        if(!Active(epoch) || !CanShare(model.Id))return;
+                        if(!step.Final && steps.Count>0 && (steps.Any(s=>s.Final) ||
+                            (last.Text.Length!=0 && step.AsrDone-last.Updated<800)))continue;
+                        if(english && SpeechCleanup.Language(text,p.Source)=="en"){
+                            if(step.Final)race.End(step.LastVoice,text);
+                            text=RacingContext.DriverName(text,racing);
+                        }
+                        if(text.Length>0)LatencyProbe.Note("words",step,text.Length);
+                        RenderPhrase(new CaptionPhrases.Phrase{Step=step,Text=text},translator,p,last,null);
+                        continue;
                     }
                     string stable=recognizer.Update(step.Samples,step.Final);
                     step.Samples=null;
@@ -110,7 +132,7 @@ public sealed partial class CaptionService
                     string raw=TrimRecognition(provisional?preview:stable);
                     string draft=streaming && !step.Final?TrimRecognition(preview):null;
                     string source=CaptionLanguages.PhraseSource(p.Source,detected,raw);
-                    if(step.Final && source=="en" && p.Mode=="balanced")race.End(step.LastVoice,raw);
+                    if(step.Final && source=="en" && (streaming || p.Mode=="balanced"))race.End(step.LastVoice,raw);
                     int length=(draft??raw).Length;
                     if(length>0)LatencyProbe.Note("words",step,length);
                     foreach(var phrase in phrases.Read(step,raw,source,p.Mode!="sentence" && !provisional,draft)){
@@ -127,7 +149,7 @@ public sealed partial class CaptionService
             }
             finally{
                 streamMeter=null;stop.Cancel();capture.Join(1500);
-                recognizer.Reset();
+                if(recognizer!=null)recognizer.Reset();
             }
         }
         if(Active(epoch))Status("正在重新连接 Chrome 音频…");
@@ -149,13 +171,20 @@ public sealed partial class CaptionService
             last.Text=last.Translated="";
         }
         string source=CaptionLanguages.PhraseSource(p.Source,detected,phrase.Text);
-        string text=SpeechCleanup.Source(phrase.Text,step.Complete,source,p.Filter);
+        string input=phrase.Text;
+        if(!step.Complete && p.Mode=="stream" && detected!=null){
+            // The draft can already contain the next sentence. Don't show
+            // that sentence twice while the stable prefix catches up.
+            int cut=CaptionPhrases.Boundary(input,source);
+            if(cut>0)input=input.Substring(0,cut).TrimEnd();
+        }
+        string text=SpeechCleanup.Source(input,step.Complete,source,p.Filter);
         if(text.Length==0){
             if(phrase.Text.Length!=0)LatencyProbe.Note("filtered",step,phrase.Text.Length);
             if(step.Complete)SendCaption("","",p,step);
             return;
         }
-        if(text!=phrase.Text)LatencyProbe.Note("cleaned",step,text.Length);
+        if(text!=input)LatencyProbe.Note("cleaned",step,text.Length);
         if(!step.Complete){
             // Avoid translating the end of one phrase and the first words
             // of the next back-to-back, or racing an imminent audio final.
@@ -181,7 +210,9 @@ public sealed partial class CaptionService
                 if(step.Final && Active(step.Epoch))update("本段翻译失败，正在继续听写…","",false);
                 return;
             }
-            if(last.Translated.Length>165)last.Translated=last.Translated.Substring(0,164)+"…";
+            // A shared stream can display a whole window in source-only
+            // mode. A translation length guard must not cut its transcript.
+            if(last.Translated!=text && last.Translated.Length>165)last.Translated=last.Translated.Substring(0,164)+"…";
         }
         last.Text=text;last.Source=source;step.Translated=last.Updated=StreamSegments.Now;
         SendCaption(last.Translated,text,p,step);

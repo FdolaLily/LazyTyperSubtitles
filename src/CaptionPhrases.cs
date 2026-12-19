@@ -38,7 +38,10 @@ internal sealed class CaptionPhrases
     static readonly Regex Clause=new Regex(@"(?i)^(?:and|but|while|because|although|so|as|then|now|yet)$");
     static readonly Regex Subject=new Regex(@"^(?:[A-Z]|(?i:he|she|they|we|it|there|that|this|the|you|i)$)");
     static readonly Regex Unfinished=new Regex(
-        @"(?i)^(?:an?|the|my|your|his|her|our|their|and|or|but|if|as|than|with|by|to|of|from|in|at|on|for|into|through|is|are|was|were|has|have|had|will|can|cannot|not|never|no|.*n['’]t|he|she|i|we|it|they|pit|lap|turn|sector|\d+(?:[.:]\d+)*)$");
+        @"(?i)^(?:an?|the|my|your|his|her|our|their|and|or|but|if|as|than|with|by|to|of|from|in|at|on|for|into|through|is|are|was|were|has|have|had|will|can|cannot|not|never|no|.*n['’]t|he|she|i|we|it|they|pit|lap|turn|sector|" +
+        @"half|point|tenths?|hundredths?|thousandths?|\d+(?:[.:]\d+)*)$");
+    static readonly Regex Attached=new Regex(
+        @"(?i)^(?:not|never|point|tenths?|hundredths?|thousandths?|milliseconds?|seconds?|minutes?)\b");
 
     // Wait for the next word before committing punctuation. This keeps the
     // final period of an utterance with its text and leaves decimals intact.
@@ -72,7 +75,9 @@ internal sealed class CaptionPhrases
                 while(j<4 && String.Equals(words[i+j].Value,words[j].Value,StringComparison.OrdinalIgnoreCase))j++;
                 if(j==4)return words[i].Index;
             }
-            if(i>=7 && i<=11 && !paired && !Unfinished.IsMatch(last) &&
+            // Keep an earlier safe cut if a negated action or a spoken
+            // time gap spans the whole preferred range (words 7 to 11).
+            if(i<=11 && !paired && !Unfinished.IsMatch(last) && !Attached.IsMatch(next) &&
                 !(Char.IsUpper(last[0]) && Char.IsUpper(next[0])))fallback=words[i].Index;
             // No reliable break. Leave several words for the following
             // phrase and avoid separating names, negations and time gaps.

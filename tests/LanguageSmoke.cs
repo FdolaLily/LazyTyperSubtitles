@@ -101,6 +101,10 @@ internal static class LanguageSmoke
             Check(racing.Contains("后车") && racing.Contains("尾流"),"Describe the effect on the following car");
             Check(!LocalQwen.TranslationPrompt("en","zh","normal","Please call a tow truck.").Contains("尾流"),
                 "Do not use racing jargon for an ordinary tow");
+            string gap=LocalQwen.TranslationPrompt("en","zh","light","Norris is closing the gap on fresh tires.");
+            Check(gap.Contains("前车") && gap.Contains("使用新胎") &&
+                !LocalQwen.TranslationPrompt("en","zh","light","Closing the gap between two estimates.").Contains("前车"),
+                "distinguish a racing gap from an ordinary comparison");
             var pcm = new short[160];
             Check(!LazySpeech.TranscriptionArguments(pcm,"auto").ContainsKey("language"), "MCP auto must omit language");
             Check((string)LazySpeech.TranscriptionArguments(pcm,"ja")["language"] == "ja", "MCP explicit language");

@@ -11,7 +11,7 @@ internal sealed class RacingContext
     long lastCue=-30000,lastVoice=-30000;
     internal static bool Matches(string text)
     {
-        return Regex.IsMatch(text,@"(?i)\b(?:formula\s*(?:1|one)|grand prix|verstappen|george russell|drs zone|pit lane|break the tow|break the (?:toe|two)[, ]+forcing)\b");
+        return Regex.IsMatch(text,@"(?i)\b(?:formula\s*(?:1|one)|grand prix|verstappen|george russell|drs zone|pit lane|break the tow|break the (?:toe|two)[, ]+forcing|the straight into turn|safety car)\b");
     }
     internal bool Begin(long start)
     {
@@ -23,6 +23,13 @@ internal sealed class RacingContext
         lastVoice=end;
         if(Matches(text))lastCue=end;
     }
+    // The shared API cannot accept hot words. Require racing context,
+    // the given name and a close phonetic match, never a lone surname.
+    internal static string DriverName(string text,bool racing)
+    {
+        if(!racing && !Matches(text))return text;
+        return Regex.Replace(text,@"(?i)\bmax [fv](?:e|ai)rs?tappen\b","Max Verstappen");
+    }
 }
 
 // Confucius4-R2T2 stable-prefix decoding. The caller accumulates PCM
@@ -33,7 +40,7 @@ public sealed class R2Decoder : IDisposable
     readonly LocalQwen lm;
     readonly R2Encoder encoder;
     int previousLength;
-    bool disposed, finished, balancedEnglish, racing;
+    bool disposed, finished, balancedEnglish, streamEnglish, racing;
     string stable = "", preview = "", language = "English";
     public string Preview { get { lock (gate) return preview; } }
     internal string Language { get { lock (gate) return language; } }
@@ -64,7 +71,8 @@ public sealed class R2Decoder : IDisposable
                     // Let a name or a group of short words settle before
                     // committing the early, often ambiguous syllables.
                     bool detecting=language.Length==0;
-                    int reserve=balancedEnglish && (language=="English" || detecting) ? (racing?6:4) : 1;
+                    int reserve=language=="English" || detecting
+                        ? (balancedEnglish ? (racing?6:4) : streamEnglish ? 3 : 1) : 1;
                     string committed = lm.R2Continue(features, stable, final, ref language, out hypothesis,reserve,racing);
                     // Reconsider short, ambiguous onsets. The decoder prefix
                     // and language must become stable together.
@@ -78,7 +86,7 @@ public sealed class R2Decoder : IDisposable
                         racing=true;
                         committed=lm.R2Continue(features,stable,final,ref language,out hypothesis,6,true);
                     }
-                    if(!final && reserve>1 && n<14400)committed=stable;
+                    if(!final && balancedEnglish && reserve>1 && n<14400)committed=stable;
                     stable = committed;
                     preview = hypothesis;
                 }
@@ -90,15 +98,16 @@ public sealed class R2Decoder : IDisposable
     }
 
     public void Reset() { Reset("en"); }
-    public void Reset(string source) { Reset(source,false,false); }
-    internal void Reset(string source,bool balanced,bool raceContext)
+    public void Reset(string source) { Reset(source,"stream",false); }
+    internal void Reset(string source,string mode,bool raceContext)
     {
         lock (gate)
         {
             if (disposed) throw new ObjectDisposedException("R2Decoder");
             language = CaptionLanguages.AsrName(source);
-            balancedEnglish=balanced && (source=="en" || source=="auto");
-            racing=balancedEnglish && raceContext;
+            balancedEnglish=mode=="balanced" && (source=="en" || source=="auto");
+            streamEnglish=mode=="stream" && (source=="en" || source=="auto");
+            racing=(balancedEnglish || streamEnglish) && raceContext;
             previousLength = 0;
             stable = preview = "";
             finished = false;

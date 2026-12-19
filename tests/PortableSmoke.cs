@@ -55,7 +55,7 @@ internal static class PortableSmoke
             {
                 if (step.Segment != segment)
                 {
-                    decoder.Reset("auto",true,false);
+                    decoder.Reset("auto","balanced",false);
                     segment = step.Segment;
                 }
                 string text = decoder.Update(step.Samples, step.Final);

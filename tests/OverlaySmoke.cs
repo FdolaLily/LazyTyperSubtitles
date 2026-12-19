@@ -258,19 +258,126 @@ sealed partial class Subtitles
     }
     int PaintedLines()
     {
+        int top,bottom;
+        return PaintedLines(out top,out bottom);
+    }
+    int PaintedLines(out int top,out int bottom)
+    {
         var frame=surface.Frame;
         int lines=0,last=-10;
-        for(int y=0;y<frame.Height;y++){
+        top=bottom=-1;
+        for(int y=toolbarVisible?ToolbarHeight:0;y<frame.Height;y++){
             for(int x=U(18);x<frame.Width-U(18);x++){
                 var c=frame.GetPixel(x,y);
                 if(c.A<100 || c.G<120 || c.B<120)continue;
                 if(y<ToolbarHeight)throw new InvalidOperationException("Caption ink above the panel");
+                if(lines==0)top=y-ToolbarHeight;
+                bottom=frame.Height-1-y;
                 if(y-last>3)lines++;
                 last=y;
                 break;
             }
         }
         return lines;
+    }
+    int CheckMargins(int expected,string label)
+    {
+        int top,bottom;
+        int lines=PaintedLines(out top,out bottom);
+        // Glyphs have different ascenders and descenders within a centered line.
+        AssertOverlay(lines==expected && top>0 && bottom>0 && Math.Abs(top-bottom)<=U(6),
+            label+" ("+lines+" lines, top "+top+", bottom "+bottom+")");
+        return top;
+    }
+    void CheckCaptionMargins(string[] previews)
+    {
+        float displayScale=scale;
+        scale=1;
+        ConfigureSettings(new Preferences{Mode="stream",TranslationFontSize=28,SourceFontSize=16,
+            BackgroundTransparency=40,Bilingual=false,AutoHideBackground=false});
+        Bounds=new Rectangle(-12000,-12000,U(610),U(172));
+        Show();
+        SetToolbarVisible(true);
+        captions.Offer("雨停了。","The rain has stopped.",new SpeechStep{Segment=20,Final=true});
+        ShowNextCaption(0);
+        CheckMargins(1,"Center a single caption in the panel below the toolbar");
+        captions.Offer("我们现在可以出发了。","We can leave now.",new SpeechStep{Segment=21,Final=true});
+        ShowNextCaption(1500);
+        LayoutLines(); // Measure the settled stack, independent of desktop animations.
+        int top=CheckMargins(2,"Center the current and previous captions together");
+        Snapshot(previews,11);
+        SetToolbarVisible(false);
+        LayoutLines();
+        AssertOverlay(CheckMargins(2,"Center captions with the toolbar hidden")==top,
+            "Toggling the toolbar leaves the caption stack in place");
+        preferences.Bilingual=true;
+        Height=U(240);
+        LayoutLines();
+        CheckMargins(4,"Center both complete bilingual pairs after resizing");
+        preferences.Bilingual=false;
+        captions.Offer("前方有座桥。","There's a bridge ahead.",new SpeechStep{Segment=22,Final=true});
+        ShowNextCaption(3000);
+        captions.Offer("沿着河边走。","Walk along the river.",new SpeechStep{Segment=23,Final=true});
+        ShowNextCaption(4500);
+        CheckHeightSweep();
+        Height=U(510);
+        LayoutLines();
+        CheckMargins(4,"Center the stack after expanding beyond all available history");
+        CheckWrappedMargins();
+        scale=displayScale;
+        captions.Reset();
+        Hide();
+    }
+    void CheckHeightSweep()
+    {
+        int row=CaptionCost(captions.History[0]);
+        int low=MinimumOverlay().Height,high=ToolbarHeight+U(8)+4*row;
+        int largest=0;
+        for(int i=0;i<=2*(high-low);i++){
+            Height=high-Math.Abs(high-low-i);
+            LayoutLines();
+            int above,below;
+            int actual=PaintedLines(out above,out below);
+            int expected=Math.Max(1,Math.Min(4,(CaptionSpace+RowGap)/row));
+            largest=Math.Max(largest,Math.Abs(above-below));
+            if(actual!=expected || above<=0 || below<=0 || Math.Abs(above-below)>3)
+                throw new InvalidOperationException(String.Format("Height {0}: {1}/{2} rows, margins {3}/{4}",
+                    Height,actual,expected,above,below));
+        }
+        Console.WriteLine("OK  Center captions from {0} to {1} px and back, maximum ink margin difference {2} px",
+            low,high,largest);
+    }
+    void CheckWrappedMargins()
+    {
+        int row=CaptionCost(captions.History[0]);
+        captions.Offer("列车已经到站，请从右侧车门下车，带好随身物品。",
+            "The train has arrived. Please take your belongings.",
+            new SpeechStep{Segment=24,Final=true});
+        ShowNextCaption(6000);
+        int wrapped=CaptionCost(new CaptionQueue.Frame{Zh=shown,En=original});
+        Height=ToolbarHeight+U(8)+wrapped+row-RowGap;
+        LayoutLines();
+        CheckMargins(3,"Center a wrapped caption with exactly one previous row");
+        Height--;
+        LayoutLines();
+        CheckMargins(2,"Center the wrapped caption when the previous row no longer fits");
+        preferences.Bilingual=true;
+        Height=U(245);
+        LayoutLines();
+        int pair=CaptionCost(new CaptionQueue.Frame{Zh=shown,En=original});
+        Height=ToolbarHeight+U(8)+pair+CaptionCost(captions.History[0])-RowGap;
+        LayoutLines();
+        CheckMargins(5,"Center the wrapped pair with a bilingual history row");
+        Height--;
+        LayoutLines();
+        CheckMargins(3,"Drop the entire previous pair at the one-pixel boundary");
+        captions.Offer("周末的列车快到站了，请准备好随身行李和车票，出站以后可以直接换乘公交车。",
+            "The weekend train is arriving. Please have your belongings and tickets ready before leaving.",
+            new SpeechStep{Segment=25,Final=true});
+        ShowNextCaption(7500);
+        Height=U(161);
+        LayoutLines();
+        CheckMargins(3,"Center whole lines when only part of the active bilingual caption fits");
     }
     void CheckScrolling(string[] previews)
     {
@@ -407,6 +514,7 @@ sealed partial class Subtitles
             Hit(new Point(Width/2,1))==Edge.Top && Hit(new Point(Width/2,Height/2))==Edge.Move,
             "Resize edges, corner and drag area");
         TestToolbar(json,previews);
+        CheckCaptionMargins(previews);
         CheckScrolling(previews);
     }
     internal void TestDispose(){DisposeTray();anim.Dispose();help.Dispose();}
