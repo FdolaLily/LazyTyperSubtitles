@@ -186,6 +186,17 @@ internal static class PacingSmoke
         Check(steps.Count==3 && steps.Last().Final && steps.All(s=>s.Segment==steps[0].Segment) &&
             steps.Last().Samples.Take(36*512).SequenceEqual(steps[1].Samples),
             "a quiet tail triggers a full shared final without a redundant preview");
+        steps.Clear();
+        detector=new StreamSegments(steps.Add,null,"stream",true,true,true);
+        detector.Append(Frames(44,1600).Concat(Frames(3,0)).Concat(Frames(25,1800)).Concat(Frames(8,0)).ToArray(),0);
+        var turns=steps.Where(s=>s.Final).ToArray();
+        Check(turns.Length==2 && turns[0].Samples.Count(x=>x==1600)==44*512 &&
+            !turns[0].Samples.Contains((short)1800) && turns[1].Samples.Count(x=>x==1800)==25*512,
+            "an automatic MCP window ends at a brief speaker change without losing either side");
+        steps.Clear();
+        detector=new StreamSegments(steps.Add,null,"stream",true,true,true);
+        detector.Append(Frames(44,1600).Concat(Frames(2,0)).Concat(Frames(25,1800)).Concat(Frames(8,0)).ToArray(),0);
+        Check(steps.Count(s=>s.Final)==1,"keep both sides of a momentary consonant gap together");
         // A legacy host without a matching R2T2 pair still takes independent clips.
         var clips=new List<short[]>();
         var fast=new Utterances(clips.Add,true);
@@ -209,6 +220,55 @@ internal static class PacingSmoke
         fast.Append(new short[160*48]);
         Check(clips.Count==2 && clips.SelectMany(x=>x).Take(continuous.Length).SequenceEqual(continuous),
             "carry the soft-cut remainder over without dropping or duplicating samples");
+    }
+
+    static void CheckMixedSpeech()
+    {
+        var calls=new List<string>();
+        var answers=new Queue<string>(new[]{"Hello","Hello, everyone.","ねえ、你的行李还在这里。","ねえ、荷物はここだよ。",
+            "明日は晴れ","明日は晴れです。","Try again."});
+        var speech=new CaptionService.SharedRecognition("en",(audio,hint)=>{
+            calls.Add(hint);
+            return answers.Dequeue();
+        });
+        Func<int,bool,SpeechStep> window=(id,final)=>new SpeechStep{Segment=id,Final=final,Samples=Frames(42,1700)};
+        Check(speech.Transcribe(window(1,false))=="Hello" && speech.Transcribe(window(1,true))=="Hello, everyone." &&
+            calls.SequenceEqual(new[]{"auto","en"}),"R2T2 checks each onset before applying English");
+        Check(speech.Transcribe(window(2,true))=="ねえ、荷物はここだよ。" && calls.Last()=="ja",
+            "re-listen to mixed output instead of rewriting the original");
+        Check(speech.Transcribe(window(3,false))=="明日は晴れ" && speech.Transcribe(window(3,true))=="明日は晴れです。" &&
+            calls.Last()=="ja" && speech.Transcribe(window(4,true))=="Try again." && calls.Last()=="auto",
+            "Japanese hint stays in its segment");
+
+        calls.Clear();
+        answers=new Queue<string>(new[]{"Hello.","明日は晴れ。","駅に着き","", "駅に着きました。",
+            "language Japanese,English<asr_text>次は Central Station。","","","Back again.",
+            "Bonjour","","明日は","","",""});
+        speech=new CaptionService.SharedRecognition("auto",(audio,hint)=>{
+            calls.Add(hint);
+            return answers.Dequeue();
+        });
+        var queue=new CaptionQueue();
+        queue.Configure("stream",0);
+        for(int i=1;i<=7;i++){
+            if(i==3)speech.Transcribe(window(i,false));
+            var step=window(i,true);
+            string text=speech.Transcribe(step);
+            queue.Offer(text,"",step);
+            var frame=queue.Take(i*1600);
+            if(i==3)Check(frame!=null && frame.Zh=="駅に着きました。" && calls.Last()=="ja","retry an empty final with the current draft language");
+            if(i==4)Check(frame!=null && frame.Zh=="次は Central Station。" && calls.Last()=="auto","preserve mixed-language words after two finals");
+            if(i==7)Check(frame!=null && frame.Zh=="Back again.","empty clips do not block later captions");
+            Check(!speech.Stalled,"only consecutive empty speech windows count");
+        }
+        speech.Transcribe(window(8,false));
+        speech.Transcribe(window(8,true));
+        Check(calls.Last()=="auto","untagged French does not trigger an English retry");
+        speech.Transcribe(window(9,false));
+        speech.Transcribe(window(9,true));
+        Check(!speech.Stalled,"a draft is not another empty final");
+        speech.Transcribe(window(10,true));
+        Check(speech.Stalled && answers.Count==0,"empty replies cannot indefinitely hold a shared session open");
     }
 
     static void CheckStreamingPhrases()
@@ -291,6 +351,7 @@ internal static class PacingSmoke
     {
         CheckPhrases();
         CheckSharedSpeech();
+        CheckMixedSpeech();
         CheckStreamingPhrases();
         CheckRolling();
         CheckBoundaries();
@@ -475,6 +536,21 @@ public sealed partial class CaptionService
         service.RenderPhrase(new CaptionPhrases.Phrase{Text=longLine,Step=new SpeechStep{Final=true}},
             null,p,new TranslationState(),null);
         check(shown.Last()==longLine,"full shared source-only final keeps the last words of a long window");
+        const string mixed="ねえ、你的行李还在这里。";
+        const string translated="喂，你的行李还在这里。";
+        p.Target="zh";
+        service.Present=(text,raw,step)=>shown.Add(text+"|"+raw);
+        service.SendCaption(translated,mixed,p,new SpeechStep{Final=true});
+        check(shown.Last()==translated+"|","unconfirmed mixed text cannot become a bilingual original");
+        p.Source="ja";
+        service.SendCaption("东京站","東京駅",p,new SpeechStep{Final=true});
+        check(shown.Last()=="东京站|東京駅","legitimate kanji remain visible");
+        p.Source="auto";
+        service.SendCaption(translated,mixed,p,new SpeechStep{Final=true});
+        check(shown.Last()==translated+"|"+mixed,"retain genuine language switches in automatic mode");
+        p.Target="original";
+        service.SendCaption(mixed,mixed,p,new SpeechStep{Final=true});
+        check(shown.Last()==mixed+"|","never discard the sole transcript");
         service.Stop();
     }
 }

@@ -63,6 +63,36 @@ internal static class CaptionLanguages
         return id;
     }
 
+    static readonly Regex Kana=new Regex(@"[\u3041-\u3096\u30a1-\u30fa\uff66-\uff9d]");
+    static readonly Regex Hangul=new Regex(@"[\uac00-\ud7a3\u1100-\u11ff\u3131-\u318e]");
+    static readonly Regex Han=new Regex(@"[\u3400-\u9fff]");
+
+    // R2T2 can translate Japanese speech when primed with "language English".
+    // Probe the onset without that prefix. Restore the English hint on Latin
+    // speech, never on a number, punctuation or an ambiguous string of kanji.
+    internal static bool EnglishOnset(string text)
+    {
+        return Regex.IsMatch(text,@"[a-zA-Z]{2,}") && !EastAsian(text);
+    }
+    internal static bool EastAsian(string text)
+    {
+        return Kana.IsMatch(text) || Hangul.IsMatch(text) || Han.IsMatch(text);
+    }
+
+    // Shared kanji, Latin names and acronyms are ordinary Japanese. Require
+    // stronger evidence before asking for a fresh transcription.
+    internal static bool MixedJapanese(string text)
+    {
+        return Kana.IsMatch(text) && (Hangul.IsMatch(text) ||
+            Regex.IsMatch(text,@"[你妳][的们們]|[这這][个個是]|[怎什][么麼]") ||
+            Regex.Matches(text,@"[说听见们这还语车电时让给吗对测试]").Count>=2);
+    }
+
+    internal static bool ClearJapanese(string text)
+    {
+        return Kana.IsMatch(text) && !MixedJapanese(text);
+    }
+
     // R2 labels use English names. Segmented MCP results contain text only.
     // A missing label or "English" sometimes accompanies a Chinese transcript.
     // Require evidence beyond the Han script, which is shared with Japanese.
@@ -71,7 +101,12 @@ internal static class CaptionLanguages
         @"[没沒]有|可以|[应應][该該]|不[是要会會]|[吗嗎呢吧啊][，。？！,.?!\s]*$|[的了在是也就都很还還把被得过過着著].*[的了在是也就都很还還把被得过過着著])");
     internal static string PhraseSource(string source,string detected,string text)
     {
-        if (source!="auto") return source;
+        if (source!="auto" && source!="en") return source;
+        bool kana=Kana.IsMatch(text);
+        bool hangul=Hangul.IsMatch(text);
+        bool han=Han.IsMatch(text);
+        if(source=="en" && !kana && !hangul && (!han || (detected!="Japanese" && !ChineseCue.IsMatch(text))))
+            return source;
         string code="auto";
         if (!String.IsNullOrEmpty(detected))
             foreach(var pair in Languages)
@@ -79,9 +114,6 @@ internal static class CaptionLanguages
                     code=pair.Key;
                     break;
                 }
-        bool kana=Regex.IsMatch(text,@"[\u3041-\u3096\u30a1-\u30fa\uff66-\uff9d]");
-        bool hangul=Regex.IsMatch(text,@"[\uac00-\ud7a3\u1100-\u11ff\u3131-\u318e]");
-        bool han=Regex.IsMatch(text,@"[\u3400-\u9fff]");
         if((han || kana || hangul) && Regex.IsMatch(text,@"[a-zA-Z]{2,}\s+[a-zA-Z]{2,}"))return "auto";
         if(kana && hangul)return "auto";
         if(kana)return "ja";

@@ -40,8 +40,8 @@ public sealed class R2Decoder : IDisposable
     readonly LocalQwen lm;
     readonly R2Encoder encoder;
     int previousLength;
-    bool disposed, finished, balancedEnglish, streamEnglish, racing;
-    string stable = "", preview = "", language = "English";
+    bool disposed, finished, balancedEnglish, streamEnglish, racing, preferEnglish=true;
+    string stable = "", preview = "", language = "";
     public string Preview { get { lock (gate) return preview; } }
     internal string Language { get { lock (gate) return language; } }
     public string DeviceName { get { return lm.DeviceName; } }
@@ -62,7 +62,8 @@ public sealed class R2Decoder : IDisposable
             int n = accumulated16kMonoPcm.Length;
             if (n < previousLength || (finished && n > previousLength))
                 throw new InvalidOperationException("Reset the decoder before starting a new utterance.");
-            if (n > previousLength)
+            if (n > previousLength || (final && !finished && n>0 &&
+                ((preview.Length==0 && preferEnglish) || CaptionLanguages.MixedJapanese(preview))))
             {
                 float[] features = encoder.Encode(accumulated16kMonoPcm);
                 if (features.Length > 0)
@@ -74,9 +75,33 @@ public sealed class R2Decoder : IDisposable
                     int reserve=language=="English" || detecting
                         ? (balancedEnglish ? (racing?6:4) : streamEnglish ? 3 : 1) : 1;
                     string committed = lm.R2Continue(features, stable, final, ref language, out hypothesis,reserve,racing);
+                    // A forced English prefix can produce translations even
+                    // before the first word. Probe only until the script settles.
+                    bool englishOnset=preferEnglish && detecting && CaptionLanguages.EnglishOnset(hypothesis);
+                    if(englishOnset)
+                        language="English";
+                    if(final && stable.Length==0 && detecting && preferEnglish && hypothesis.Length==0){
+                        language="English";
+                        committed=lm.R2Continue(features,stable,true,ref language,out hypothesis,reserve,racing);
+                    }
+                    if(CaptionLanguages.MixedJapanese(hypothesis)){
+                        // Do not feed an accidental language switch into the next
+                        // window. A final can be checked once using the same audio.
+                        if(!final)committed=stable;
+                        else {
+                            string hint=language=="Japanese" && !detecting ? "" : "Japanese";
+                            string revised;
+                            lm.R2Continue(features,"",true,ref hint,out revised,reserve,false);
+                            if(revised.Length>stable.Length && revised.StartsWith(stable,StringComparison.Ordinal) &&
+                                CaptionLanguages.ClearJapanese(revised)){
+                                language=hint;
+                                committed=hypothesis=revised;
+                            }
+                        }
+                    }
                     // Reconsider short, ambiguous onsets. The decoder prefix
                     // and language must become stable together.
-                    if(detecting && !final && n<14400){
+                    if(detecting && !final && n<14400 && !englishOnset){
                         language="";
                         committed=stable;
                     }
@@ -86,7 +111,7 @@ public sealed class R2Decoder : IDisposable
                         racing=true;
                         committed=lm.R2Continue(features,stable,final,ref language,out hypothesis,6,true);
                     }
-                    if(!final && balancedEnglish && reserve>1 && n<14400)committed=stable;
+                    if(!final && n<14400 && ((balancedEnglish && reserve>1) || language=="Japanese"))committed=stable;
                     stable = committed;
                     preview = hypothesis;
                 }
@@ -104,7 +129,8 @@ public sealed class R2Decoder : IDisposable
         lock (gate)
         {
             if (disposed) throw new ObjectDisposedException("R2Decoder");
-            language = CaptionLanguages.AsrName(source);
+            preferEnglish=source=="en";
+            language = preferEnglish ? "" : CaptionLanguages.AsrName(source);
             balancedEnglish=mode=="balanced" && (source=="en" || source=="auto");
             streamEnglish=mode=="stream" && (source=="en" || source=="auto");
             racing=(balancedEnglish || streamEnglish) && raceContext;
@@ -132,6 +158,42 @@ public sealed partial class LocalQwen
     const string AfterAudio = "<|audio_end|><|im_end|>\n<|im_start|>assistant\n";
 
     internal R2Encoder CreateR2Encoder(string path) { return new R2Encoder(model, path); }
+
+    // Auto ASR can return plain text or several language labels ahead of
+    // one transcript. Only a single clear label may seed the next prefix.
+    internal static string ParseTranscript(string text, out string detected)
+    {
+        detected="";
+        if(String.IsNullOrEmpty(text))return "";
+        const string marker="<asr_text>";
+        const RegexOptions ignore=RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+        int start=text.IndexOf(marker,StringComparison.OrdinalIgnoreCase);
+        if(start<0){
+            // A stream may stop midway through the header. Don't mistake
+            // ordinary speech such as "Language matters." for metadata.
+            int partial=text.LastIndexOf('<');
+            if(partial>=0 && marker.StartsWith(text.Substring(partial),StringComparison.OrdinalIgnoreCase))
+                text=text.Substring(0,partial);
+            if(!Regex.IsMatch(text,@"^\s*language(?:\s|$)",ignore))return text;
+            var languages=CaptionLanguages.Sources("qwen3-asr");
+            foreach(string word in Regex.Split(text.Trim(),@"[\s,;/+]+")){
+                if(word.Equals("language",StringComparison.OrdinalIgnoreCase) ||
+                    word.Equals("None",StringComparison.OrdinalIgnoreCase))continue;
+                if(!Array.Exists(languages,code=>CaptionLanguages.AsrName(code).Equals(word,StringComparison.OrdinalIgnoreCase)))
+                    return text;
+            }
+            return "";
+        }
+        string body=text.Substring(start+marker.Length).Trim();
+        if(body.Length==0)return "";
+        if(body.IndexOf(marker,StringComparison.OrdinalIgnoreCase)>=0)
+            return Regex.Replace(body,@"\s*(?:language\s+[a-z]+(?:\s*[,;/+]\s*[a-z]+|\s+language\s+[a-z]+)*\s*)?<asr_text>\s*"," ",ignore).Trim();
+        var label=Regex.Match(text.Substring(0,start),@"^\s*language\s+([a-z]+)\s*$",ignore);
+        // Keep a single "None" label so PhraseSource can still use kana
+        // or another unambiguous script while the model label settles.
+        if(label.Success)detected=label.Groups[1].Value;
+        return body;
+    }
 
     int[] R2Tokens(string input, bool bos, bool special)
     {
@@ -202,17 +264,16 @@ public sealed partial class LocalQwen
         // Auto-detect once per utterance. Keep the language prefix in the
         // next decoder prompt, never in the subtitle or its stable tokens.
         if(hint.Length==0){
-            var match=Regex.Match(delta,@"^\s*language\s+([A-Za-z]+)\s*<asr_text>\s*",RegexOptions.IgnoreCase);
-            if(!match.Success || match.Length==delta.Length){
+            string detected;
+            delta=ParseTranscript(delta,out detected);
+            if(delta.Length==0){
                 hypothesis=stable;
                 return stable;
             }
-            string detected=match.Groups[1].Value;
-            delta=delta.Substring(match.Length);
             // R2T2 can already supply words before its language label settles.
             // A provisional result is safe to show, but do not lock in a
             // language when the label and the script visibly disagree.
-            string code=CaptionLanguages.PhraseSource("auto",detected,delta);
+            string code=detected.Length==0 ? "auto" : CaptionLanguages.PhraseSource("auto",detected,delta);
             if(code=="auto" || (code=="en" && !Regex.IsMatch(delta,"[A-Za-z]") && Regex.IsMatch(delta,@"\p{L}"))){
                 hypothesis=delta.Trim();
                 return final?hypothesis:stable;

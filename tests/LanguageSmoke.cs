@@ -22,11 +22,41 @@ internal static class LanguageSmoke
         }
     }
 
+    static void CheckTranscripts()
+    {
+        string language;
+        Check(LocalQwen.ParseTranscript("language Japanese<asr_text> 東京駅",out language)=="東京駅" &&
+            language=="Japanese","Single ASR language tag");
+        Check(LocalQwen.ParseTranscript("language None<asr_text>おはよう。",out language)=="おはよう。" &&
+            language=="None" && CaptionLanguages.PhraseSource("auto",language,"おはよう。")=="ja",
+            "Kana can determine Japanese before the ASR label settles");
+        foreach(string header in new[]{"language English\nlanguage Japanese","language English,Japanese",""})
+            Check(LocalQwen.ParseTranscript(header+"<asr_text>Hello, 今日は。",out language)=="Hello, 今日は。" &&
+                language=="","Keep mixed speech without forcing a single language");
+        Check(LocalQwen.ParseTranscript("language English<asr_text>Hello.\nlanguage Japanese<asr_text>おはよう。",out language)
+            =="Hello. おはよう。" && language=="","Repeated ASR headers");
+        foreach(string plain in new[]{"Language matters","language learning is fun.","おはよう。","Hello."})
+            Check(LocalQwen.ParseTranscript(plain,out language)==plain && language=="","Untagged ASR text");
+        foreach(string pending in new[]{"language","language English","language Japanese<asr_","language None<asr_text>"})
+            Check(LocalQwen.ParseTranscript(pending,out language)=="" && language=="","Incomplete ASR metadata");
+    }
+
     static int Main()
     {
         Console.OutputEncoding = Encoding.UTF8;
         try
         {
+            CheckTranscripts();
+            Check(CaptionLanguages.PhraseSource("en",null,"来週は東京に行きます。")=="ja" &&
+                CaptionLanguages.PhraseSource("en",null,"Go to Tokyo.")=="en" &&
+                CaptionLanguages.PhraseSource("en",null,"我们已经到了。")=="zh",
+                "Do not send Japanese or Chinese speech through the English translation prompt");
+            Check(CaptionLanguages.MixedJapanese("おい、你的车还在外面。") &&
+                CaptionLanguages.MixedJapanese("これから一緒に영화を見る") &&
+                CaptionLanguages.MixedJapanese("英语的测试在下周です。"),"Detect conflicting scripts and Chinese phrases");
+            foreach(string line in new[]{"東京駅","今日の会議は会社で。","圧倒的に効果的","給与と賞与","影響を与える",
+                "F1の予選は午後3時です。","The next stop is 東京駅.","駅でJohn Smithに会う。"})
+                Check(!CaptionLanguages.MixedJapanese(line),"Preserve legitimate Japanese, names and numbers");
             foreach (string id in new[] { "r2t2-q4", "r2t2-q8", "qwen3-asr", "qwen3-asr-1.7b", "paraformer-en", "paraformer-zh",
                 "x-asr-streaming-zh-en", "whisper-cpp-turbo", "whisper-cpp-tiny.en", "sensevoice", "funasr-nano-llm-gguf",
                 "funasr-mlt-nano", null, "unknown" })

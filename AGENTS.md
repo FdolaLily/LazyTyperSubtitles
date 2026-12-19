@@ -27,6 +27,8 @@
 | 现象 | 排查入口 | 需要验证的行为 |
 | --- | --- | --- |
 | 选了流式却只出定稿 | `CaptionService.cs`、`Streaming.cs`、`LazySpeech.cs` | 共用要求 LazyTyper 运行、本地接口可用且型号匹配（区分 Q4/Q8）。共用流式会反复提交当前语段的累积音频，允许整行回改。短句可能直接定稿。共用的平衡、整句和旧版分段接口仍只返回分段定稿。共用失效时回退到可用的独立 R2T2。 |
+| 英语设置下日语原文夹中文 | `CaptionLanguages.cs`、`R2Decoder.cs`、`Streaming.cs` | R2T2 的英语提示可能让模型直接翻译日语。逐段判断开头，复听不能改写已确认的前缀。用同一段合成日语对照英语、日语和自动识别，保留日语汉字、英文专名及仅原文模式。 |
+| 自动识别时声波仍在动，字幕不换 | `StreamSegments.cs`、`Streaming.cs`、`LazySpeech.cs` | 对照 `step`、`asr_empty`、`words` 和 `paint`。用 `LanguageSmoke.CheckTranscripts` 验证多标签与无标签正文，用 `PacingSmoke.CheckMixedSpeech` 验证两句后空稿、跨语言恢复及连续空定稿回退。另测短暂停顿前后两句是否都保留。 |
 | 独立听写积压 | `StreamSegments.cs`、`Streaming.cs` | 新采样覆盖的旧预览可合并，遇到定稿即停止合并。保留完整解码上下文，慢设备也应有机会显示预览。 |
 | 开头漏掉几句 | `CaptionService.cs`、`LocalQwen.cs` | 两条路径都在采集前预热翻译模型。分别检查首次推理耗时、音频队列溢出和字幕队列丢帧。 |
 | 循环解说粘连 | `CaptionPhrases.cs`、`SpeechCleanup.cs`、`R2Decoder.cs` | 独立听写用稳定前缀或定稿确认短语边界，草稿只翻译当前短语。检查英文单词、否定、姓名和时间差是否被切开。避免跨段去重误删下一轮。只在明确赛车线索下短时启用词表，共用听写的近音校正还需全名匹配。 |

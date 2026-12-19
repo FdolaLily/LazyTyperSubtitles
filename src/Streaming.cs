@@ -8,6 +8,65 @@ using System.Text.RegularExpressions;
 
 public sealed partial class CaptionService
 {
+    // MCP re-decodes each cumulative clip. Only carry a hint within that
+    // clip, and never change the saved language or reuse a previous line.
+    internal sealed class SharedRecognition
+    {
+        readonly string source;
+        readonly Func<short[],string,string> listen;
+        string hint, fallback;
+        int segment=-1,emptyFinals;
+        internal bool Stalled { get { return emptyFinals>=3; } }
+
+        internal SharedRecognition(string source,Func<short[],string,string> listen)
+        {
+            this.source=source;
+            this.listen=listen;
+        }
+        string Read(short[] samples,string language,out string detected)
+        {
+            return TrimRecognition(LocalQwen.ParseTranscript(listen(samples,language),out detected));
+        }
+        internal string Transcribe(SpeechStep step)
+        {
+            if(segment!=step.Segment){
+                segment=step.Segment;
+                hint=source=="en" ? "auto" : source;
+                fallback=null;
+            }
+            string detected;
+            string text=Read(step.Samples,hint,out detected);
+            bool mixed=CaptionLanguages.MixedJapanese(text);
+            string retry=null;
+            if(mixed && (source=="ja" || source=="auto" || source=="en"))
+                retry=hint=="ja"?"auto":"ja";
+            else if(hint=="en" && CaptionLanguages.EastAsian(text))retry="auto";
+            else if(step.Final && text.Length==0)
+                retry=hint=="auto" ? fallback ?? (source=="en"?"en":null) : "auto";
+            if(retry!=null && retry!=hint){
+                string label;
+                string revised=Read(step.Samples,retry,out label);
+                if(mixed ? CaptionLanguages.ClearJapanese(revised) : revised.Length!=0 && !CaptionLanguages.MixedJapanese(revised)){
+                    text=revised;
+                    detected=label;
+                }
+            }
+            if(!step.Final && text.Length!=0){
+                string code=CaptionLanguages.PhraseSource("auto",detected,text);
+                fallback=code=="auto"?null:code;
+                if(source=="en")hint=CaptionLanguages.EnglishOnset(text)?"en":code=="ja"?"ja":"auto";
+            }
+            if(step.Final){
+                // Short interjections often yield no words. A run of empty,
+                // voiced windows is a failed recognizer even if MCP still replies.
+                if(text.Length!=0)emptyFinals=0;
+                else if(step.Samples.Length>=16000)emptyFinals++;
+            }
+            if(text.Length==0)LatencyProbe.Note("asr_empty",step,0);
+            return text;
+        }
+    }
+
     static string TrimRecognition(string text)
     {
         text=Regex.Replace(text??"",@"\s+"," ").Trim();
@@ -47,6 +106,7 @@ public sealed partial class CaptionService
             bool english=p.Source=="en" || p.Source=="auto";
             bool streaming=p.Mode=="stream";
             var race=new RacingContext();
+            var speech=shared==null?null:new SharedRecognition(p.Source,shared.Transcribe);
             var detector=new StreamSegments(step=>{
                 if(!Active(epoch))return;
                 step.Epoch=epoch;
@@ -62,7 +122,7 @@ public sealed partial class CaptionService
                     if(steps.TryTake(out old))LatencyProbe.Note("overrun",old,0);
                     steps.TryAdd(step);
                 }
-            },gate,p.Mode,english,shared!=null);
+            },gate,p.Mode,english,shared!=null,p.Source=="auto");
             streamMeter=detector;
             var capture=new Thread(new ThreadStart(delegate{
                 try{ChromeAudio.Capture(pid,block=>{
@@ -102,14 +162,15 @@ public sealed partial class CaptionService
                         // MCP has no stable prefix. Keep the entire window
                         // revisable, including a name heard at its beginning.
                         string text;
-                        try{text=TrimRecognition(shared.Transcribe(step.Samples,p.Source));}
+                        try{text=speech.Transcribe(step);}
                         catch(Exception){SharedUnavailable(epoch);return;}
                         step.Samples=null;
                         step.AsrDone=StreamSegments.Now;
                         if(!Active(epoch) || !CanShare(model.Id))return;
+                        if(speech.Stalled){SharedUnavailable(epoch);return;}
                         if(!step.Final && steps.Count>0 && (steps.Any(s=>s.Final) ||
                             (last.Text.Length!=0 && step.AsrDone-last.Updated<800)))continue;
-                        if(english && SpeechCleanup.Language(text,p.Source)=="en"){
+                        if(english && SpeechCleanup.Language(text,CaptionLanguages.PhraseSource(p.Source,null,text))=="en"){
                             if(step.Final)race.End(step.LastVoice,text);
                             text=RacingContext.DriverName(text,racing);
                         }
@@ -127,8 +188,9 @@ public sealed partial class CaptionService
                     if(!step.Final && p.Mode=="balanced" && english && last.Text.Length==0 &&
                         step.Continuous && step.AsrDone-step.Start<1250 && Regex.Matches(preview,@"\S+").Count<4 &&
                         SpeechCleanup.Language(preview,CaptionLanguages.PhraseSource(p.Source,detected,preview))=="en")continue;
-                    bool provisional=!step.Final && p.Mode=="balanced" &&
-                        !phrases.HasParts && last.Text.Length==0 && Regex.Matches(preview,@"\S+").Count<=6;
+                    bool provisional=!step.Final && p.Mode=="balanced" && !phrases.HasParts &&
+                        ((detected.Length==0 && stable.Length==0) ||
+                         (last.Text.Length==0 && Regex.Matches(preview,@"\S+").Count<=6));
                     string raw=TrimRecognition(provisional?preview:stable);
                     string draft=streaming && !step.Final?TrimRecognition(preview):null;
                     string source=CaptionLanguages.PhraseSource(p.Source,detected,raw);
@@ -172,6 +234,7 @@ public sealed partial class CaptionService
         }
         string source=CaptionLanguages.PhraseSource(p.Source,detected,phrase.Text);
         string input=phrase.Text;
+        if(!step.Complete && (p.Source=="en" || p.Source=="ja") && CaptionLanguages.MixedJapanese(input))return;
         if(!step.Complete && p.Mode=="stream" && detected!=null){
             // The draft can already contain the next sentence. Don't show
             // that sentence twice while the stable prefix catches up.

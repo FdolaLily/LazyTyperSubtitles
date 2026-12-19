@@ -52,15 +52,16 @@ internal sealed class StreamSegments
     internal static int NewId(){return System.Threading.Interlocked.Increment(ref nextSegment);}
     int filled, quiet, active, count, sequence, due, weak;
     long firstVoice, lastVoice, arrival=-1;
-    readonly bool balanced, flexible, streaming, shared;
+    readonly bool balanced, flexible, streaming, shared, automatic;
     double reference=160,previousLevel=1;
     bool continuous, beforeCut;
     public volatile int Meter;
     internal StreamSegments(Action<SpeechStep> output,SpeechGate detector,string mode="sentence",bool allowExtension=false,
-        bool sharedStream=false)
+        bool sharedStream=false,bool automaticSource=false)
     {
         send=output;gate=detector;balanced=mode=="balanced";flexible=balanced && gate!=null && allowExtension;
         shared=sharedStream;streaming=mode=="stream";
+        automatic=automaticSource;
     }
     public void Append(short[] pcm)
     {
@@ -128,7 +129,11 @@ internal sealed class StreamSegments
         // After 2.56 s, split between two soft frames if one is nearly
         // silent. Carry the second frame into the next window intact.
         double relative=level/reference;
-        if((balanced || streaming) && count>=80 && voice &&
+        // With no committed prefix, a language change can replace the
+        // entire MCP window. Wait for speech to resume after a VAD gap.
+        // Low energy alone can split off a Japanese question ending.
+        if(shared && automatic && streaming && count>=40 && quiet>=3 && voice)Finish(false);
+        else if((balanced || streaming) && count>=80 && voice &&
             ((relative<.10 && previousLevel<.10 && Math.Min(relative,previousLevel)<.04) ||
              (streaming && count>=94 && QuietEdge())))Finish(true);
         // Keep the dip as pre-roll. Lingering VAD confidence alone should

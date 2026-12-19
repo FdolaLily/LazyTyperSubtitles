@@ -16,7 +16,7 @@ public sealed class LazySpeech : IDisposable
     readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
     Process server;
     int id;
-    bool disposed;
+    bool disposed, warmed;
     readonly string expectedModel;
     const string McpName = "lazytyper-mcp.exe";
 
@@ -184,7 +184,10 @@ public sealed class LazySpeech : IDisposable
                 ++id;
                 Send(new { jsonrpc = "2.0", id = id, method = "tools/call", @params = new {
                     name = "transcribe", arguments = TranscriptionArguments(samples, source) } }, true);
-                var result = Receive(id, 20000);
+                // Give model loading and long standalone calls the full budget.
+                // A stuck, already warm subtitle request would otherwise block
+                // every following language while the audio meter keeps moving.
+                var result = Receive(id, expectedModel!=null && warmed && samples.Length<=16000*6 ? 5000 : 20000);
                 object val;
                 if (result.TryGetValue("isError", out val) && true.Equals(val))
                     throw new InvalidOperationException("LazyTyper could not transcribe. Check the desktop app and local model.");
@@ -197,6 +200,7 @@ public sealed class LazySpeech : IDisposable
                     object text;
                     if (part != null && part.TryGetValue("text", out text) && text is string) texts.Add((string)text);
                 }
+                warmed=true;
                 return String.Join(" ", texts).Trim();
             }
             catch { Disconnect(); throw; }
@@ -207,6 +211,7 @@ public sealed class LazySpeech : IDisposable
     {
         Process p = server;
         server = null;
+        warmed=false;
         if (p == null) return;
         try { p.StandardInput.Close(); } catch { }
         try { if (!p.WaitForExit(300)) p.Kill(); } catch { }

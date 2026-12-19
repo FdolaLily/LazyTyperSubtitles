@@ -37,6 +37,9 @@ public sealed partial class CaptionService {
     void SendCaption(string main,string source,Preferences p,SpeechStep step){
         if(!Active(step.Epoch))return;
         string second=p.Target=="original" || p.Target==p.Source || main==source?"":source;
+        // A failed re-listen must not turn a mixed hypothesis into a
+        // purported original. Keep genuine code-switching in automatic mode.
+        if((p.Source=="en" || p.Source=="ja") && CaptionLanguages.MixedJapanese(second))second="";
         if(Present!=null)Present(main,second,step);else if(main.Length>0)update(main,second,true);
     }
     readonly AutoResetEvent wake = new AutoResetEvent(false);
@@ -272,6 +275,8 @@ public sealed partial class CaptionService {
         using(var speech=new LazySpeech(sharing?asr:null))
         using(var cancel=CancellationTokenSource.CreateLinkedTokenSource(exit.Token))
         using(var queue=new BlockingCollection<short[]>(p.Mode=="stream"?3:2)){
+            var r2=asr!=null && asr.StartsWith("r2t2-",StringComparison.Ordinal)
+                ? new SharedRecognition(p.Source,speech.Transcribe) : null;
             var detector=new Utterances(samples=>{
                 if(!Active(epoch))return;
                 if(!queue.TryAdd(samples)){short[] old; queue.TryTake(out old);queue.TryAdd(samples);}
@@ -294,19 +299,22 @@ public sealed partial class CaptionService {
                     short[] clip;
                     if(!queue.TryTake(out clip,100))continue;
                     if(!Active(epoch))break;
+                    var step=new SpeechStep{Segment=StreamSegments.NewId(),Final=true,Epoch=epoch,Samples=clip};
                     string text;
-                    try {text=TrimRecognition(speech.Transcribe(clip,p.Source));}
+                    try {text=r2==null?TrimRecognition(speech.Transcribe(clip,p.Source)):r2.Transcribe(step);}
                     catch(Exception){
                         if(sharing)SharedUnavailable(epoch);
                         else if(Active(epoch))Status("听写连接中断，请确认 LazyTyper 已开启本地听写");
                         return;
                     }
+                    step.Samples=null;
                     if(!Active(epoch))break;
                     if(sharing && !CanShare(asr))return;
+                    if(sharing && r2!=null && r2.Stalled){SharedUnavailable(epoch);return;}
                     if(text.Length==0)continue;
-                    var step=new SpeechStep{Segment=StreamSegments.NewId(),Final=true,Epoch=epoch};
                     var last=new TranslationState();
-                    foreach(var phrase in new CaptionPhrases().Read(step,text,p.Source,p.Mode!="sentence"))
+                    string source=CaptionLanguages.PhraseSource(p.Source,null,text);
+                    foreach(var phrase in new CaptionPhrases().Read(step,text,source,p.Mode!="sentence"))
                         RenderPhrase(phrase,translator,p,last,null);
                 }
             }finally{
