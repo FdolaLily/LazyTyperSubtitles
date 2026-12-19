@@ -98,6 +98,7 @@ internal sealed class CaptionQueue
         internal bool Scroll;
     }
     readonly List<Frame> pending=new List<Frame>(3);
+    internal Func<int,bool> Current;
     // Newest first. Keep the text, never the audio, so resizing or toggling
     // bilingual display can reflow earlier lines without another translation.
     readonly List<Frame> history=new List<Frame>();
@@ -210,6 +211,9 @@ internal sealed class CaptionQueue
     {
         while(pending.Count!=0){
             var frame=pending[0];
+            // A backend handoff keeps the visible line, but a frame queued
+            // before the handoff must not surface after the reading delay.
+            if(Current!=null && !Current(frame.Step.Epoch)){pending.RemoveAt(0);continue;}
             if(Same(visible,frame)){
                 pending.RemoveAt(0);
                 if(frame.Step.Complete){

@@ -23,7 +23,7 @@ internal sealed class SpeechStep
 {
     internal int Segment, Epoch, Part;
     internal long Start,LastVoice,Captured,AsrDone,Translated;
-    internal bool Final,Continuous,PhraseEnd;
+    internal bool Final,Continuous,PhraseEnd,Supplemental;
     internal short[] Samples;
     internal bool Complete {get{return Final || PhraseEnd;}}
     internal SpeechStep ForPart(int part,bool end)
@@ -46,7 +46,9 @@ internal sealed class StreamSegments
     internal static long Now {get{return clock.ElapsedMilliseconds;}}
     readonly List<short> audio=new List<short>(N*185);
     readonly Action<SpeechStep> send;
-    readonly SpeechGate gate;
+    readonly Func<short[],float> scoreFrame;
+    readonly Action resetGate;
+    readonly WeakWindow weakWindow;
     readonly short[] block=new short[N];
     static int nextSegment;
     internal static int NewId(){return System.Threading.Interlocked.Increment(ref nextSegment);}
@@ -58,10 +60,18 @@ internal sealed class StreamSegments
     public volatile int Meter;
     internal StreamSegments(Action<SpeechStep> output,SpeechGate detector,string mode="sentence",bool allowExtension=false,
         bool sharedStream=false,bool automaticSource=false)
+        :this(output,mode,allowExtension,sharedStream,automaticSource,
+            detector==null?null:(Func<short[],float>)detector.Score,detector==null?null:(Action)detector.Reset)
     {
-        send=output;gate=detector;balanced=mode=="balanced";flexible=balanced && gate!=null && allowExtension;
+    }
+    internal StreamSegments(Action<SpeechStep> output,string mode,bool allowExtension,bool sharedStream,
+        bool automaticSource,Func<short[],float> score,Action reset)
+    {
+        send=output;scoreFrame=score;resetGate=reset;
+        balanced=mode=="balanced";flexible=balanced && score!=null && allowExtension;
         shared=sharedStream;streaming=mode=="stream";
         automatic=automaticSource;
+        if(streaming && automatic && score!=null)weakWindow=new WeakWindow(output);
     }
     public void Append(short[] pcm)
     {
@@ -97,7 +107,8 @@ internal sealed class StreamSegments
             for(int i=0;i<filled;i++)audio.Add(block[i]);
             Finish(false);
         }
-        if(gate!=null)gate.Reset();
+        if(weakWindow!=null)weakWindow.End(0);
+        if(resetGate!=null)resetGate();
         audio.Clear();filled=quiet=Meter=0;arrival=-1;beforeCut=false;reference=160;
     }
     // A short pause may straddle two 32 ms frames, neither of which is
@@ -122,8 +133,8 @@ internal sealed class StreamSegments
         Meter=(int)Math.Max(Meter*.80,level);
         // Hysteresis: a higher threshold to start a new utterance than to
         // keep following the same speaker. Retain 192 ms before an onset.
-        float score=gate==null?0:gate.Score(block);
-        bool voice=gate==null ? level>Math.Min(360,Math.Max(35,reference*.16)) :
+        float score=scoreFrame==null?0:scoreFrame(block);
+        bool voice=scoreFrame==null ? level>Math.Min(360,Math.Max(35,reference*.16)) :
             score>=(count==0 ? .50f : .30f);
         // Silero can bridge a short dip even across the end of a loop.
         // After 2.56 s, split between two soft frames if one is nearly
@@ -140,6 +151,12 @@ internal sealed class StreamSegments
         // not start an empty continuation at the very end of playback.
         if((balanced || streaming) && count==0 && beforeCut && relative<.10)voice=false;
         previousLevel=relative;
+        if(weakWindow!=null && active<3){
+            // The third voiced frame commits this onset to normal ASR.
+            // Reserve its entire context, even after isolated VAD spikes.
+            if(voice && active==2)weakWindow.End(count+PreRoll);
+            else weakWindow.Observe(block,time,level,score,count==0 && !voice);
+        }
         audio.AddRange(block);
         if(count==0)
         {
@@ -148,7 +165,6 @@ internal sealed class StreamSegments
                 if(++quiet>=6)beforeCut=false;
                 return;
             }
-            sequence=NewId();
             // Timestamp the start of the detected frame, not when Score()
             // returned. Include up to 96 ms lookback for VAD reaction time.
             firstVoice=time-Math.Min(audio.Count/16,FrameMs+96);
@@ -158,7 +174,11 @@ internal sealed class StreamSegments
             continuous=beforeCut;
         }
         count++;
-        if(voice){active++;quiet=0;lastVoice=time;}else quiet++;
+        if(voice){
+            // An earlier weak window may have been finalized at this onset.
+            if(++active==3)sequence=NewId();
+            quiet=0;lastVoice=time;
+        }else quiet++;
         // In balanced mode take short breaks in sustained commentary. Keep
         // the longer wait at the onset so a brief stop doesn't split a name.
         int pause=count>=112 ? (balanced?3:4) : count>=56 ? (balanced?4:6) : 8;
@@ -201,5 +221,65 @@ internal sealed class StreamSegments
         beforeCut=cut;active=quiet=count=filled=weak=0;
         if(overlap)audio.RemoveRange(0,audio.Count-2*N);
         else audio.Clear();
+    }
+
+    // Singing over music can sit below the normal onset threshold for
+    // seconds. Keep only unclaimed audio, without relaxing speech VAD.
+    sealed class WeakWindow
+    {
+        const int Window=156, Minimum=125;
+        readonly Action<SpeechStep> send;
+        readonly short[] pcm=new short[(Max+PreRoll)*N];
+        readonly byte[] evidence=new byte[Max+PreRoll];
+        int frames, silent;
+        long end;
+        internal WeakWindow(Action<SpeechStep> output){send=output;}
+
+        internal void Observe(short[] block,long time,double level,float score,bool idle)
+        {
+            if(frames==evidence.Length)frames=silent=0;
+            if(level<160 && frames==0)return;
+            Array.Copy(block,0,pcm,frames*N,N);
+            evidence[frames++]=(byte)(level<160?0:score>=.08f?2:1);
+            end=time;
+            silent=level<160?silent+1:0;
+            if(!idle)return;
+            if(silent>=8)End(silent);
+            else if(frames>=Window+PreRoll){
+                TrySend(frames-PreRoll);
+                Array.Copy(pcm,(frames-PreRoll)*N,pcm,0,PreRoll*N);
+                Array.Copy(evidence,frames-PreRoll,evidence,0,PreRoll);
+                frames=PreRoll;
+                silent=Math.Min(silent,frames);
+            }
+        }
+
+        internal void End(int reserved)
+        {
+            TrySend(frames-reserved);
+            frames=silent=0;
+        }
+
+        void TrySend(int length)
+        {
+            if(length<Minimum)return;
+            int loud=0,hits=0,first=0,second=0;
+            for(int i=0;i<length;i++){
+                if(evidence[i]>0)loud++;
+                if(evidence[i]==2){
+                    hits++;
+                    if(i<length*2/5)first++;
+                    if(i>=length*3/5)second++;
+                }
+            }
+            // Demand evidence across the window. A single burst straddling
+            // the midpoint must not qualify a bed of background noise.
+            if(loud*5<length*4 || hits<14 || first<4 || second<4)return;
+            var samples=new short[length*N];
+            Array.Copy(pcm,samples,samples.Length);
+            long start=end-frames*FrameMs;
+            send(new SpeechStep{Segment=NewId(),Start=start,LastVoice=start+length*FrameMs,
+                 Captured=Now,Final=true,Supplemental=true,Samples=samples});
+        }
     }
 }

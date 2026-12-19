@@ -271,6 +271,49 @@ internal static class PacingSmoke
         Check(speech.Stalled && answers.Count==0,"empty replies cannot indefinitely hold a shared session open");
     }
 
+    static void CheckAutoRetry()
+    {
+        var calls=new List<string>();
+        var answers=new Queue<string>(new[]{"夜が明けた。","","星が見える。","Take the next train.",
+            "","","明日は晴れ。","","月が出た。","",""});
+        var speech=new CaptionService.SharedRecognition("auto",(audio,hint)=>{
+            calls.Add(hint);
+            return answers.Dequeue();
+        });
+        Func<int,SpeechStep> clip=i=>new SpeechStep{Segment=i,Final=true,Start=i*2600,LastVoice=i*2600+2200,
+            Samples=Frames(70,1250)};
+        speech.Transcribe(clip(1));
+        Check(speech.Transcribe(clip(2))=="星が見える。" &&
+            calls.SequenceEqual(new[]{"auto","auto","ja"}),"nearby language retries only a missing final");
+        Check(speech.Transcribe(clip(3))=="Take the next train." && calls.Last()=="auto",
+            "a recovered line does not force the next language");
+        speech.Transcribe(clip(4));
+        Check(calls.Count==5,"no inherited hint after a language change");
+        var weak=clip(5);weak.Supplemental=true;
+        Check(speech.Transcribe(weak)=="" && !speech.Stalled,"an unconfirmed musical window is not a backend failure");
+        speech.Transcribe(clip(6));
+        weak=clip(7);weak.Supplemental=true;
+        Check(speech.Transcribe(weak)=="月が出た。" && calls.Last()=="ja","weak singing can use recent kana");
+        speech.Transcribe(clip(10));
+        Check(calls.Count==10,"ignore expired language evidence after playback gaps");
+        speech.Transcribe(clip(11));
+        Check(speech.Stalled && answers.Count==0,"two long voiced misses can switch before another sentence");
+        speech=new CaptionService.SharedRecognition("auto",(audio,hint)=>"");
+        var onset=clip(1);onset.Samples=Frames(22,1200);
+        speech.Transcribe(onset);
+        Check(!speech.Stalled,"a short opening alone cannot trigger a reload");
+        var next=clip(2);next.Samples=Frames(54,1200);
+        speech.Transcribe(next);
+        Check(speech.Stalled && speech.CanReplay,"recover a missed opening without waiting through an interlude");
+        Check(!CaptionService.AutoRetry.Plausible("（Music）",null) &&
+            !CaptionService.AutoRetry.Plausible("音楽音楽音楽",null) &&
+            !CaptionService.AutoRetry.Plausible("Intro go go go go go outro",null) &&
+            !CaptionService.AutoRetry.Plausible("一二三四","ja") &&
+            !CaptionService.AutoRetry.Plausible("你们は在哪里","ja") &&
+            CaptionService.AutoRetry.Plausible("走り出せ Ready to go","ja"),
+            "reject generic music tags, loops and incompatible hints without stripping mixed lyrics");
+    }
+
     static void CheckStreamingPhrases()
     {
         var phrases=new CaptionPhrases();
@@ -351,7 +394,10 @@ internal static class PacingSmoke
     {
         CheckPhrases();
         CheckSharedSpeech();
+        SongGateSmoke.Check();
+        SessionSmoke.CheckSharing();
         CheckMixedSpeech();
+        CheckAutoRetry();
         CheckStreamingPhrases();
         CheckRolling();
         CheckBoundaries();

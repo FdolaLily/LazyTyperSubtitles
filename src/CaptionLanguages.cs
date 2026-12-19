@@ -125,6 +125,8 @@ internal static class CaptionLanguages
     }
 
     const string Common = "fr de es pt it ru ar";
+    const string R2Sources = "auto en zh ja ko " + Common;
+    internal static string[] R2Languages(){return R2Sources.Split(' ');}
     const string More = "vi th id tr hi ms nl sv da fi pl cs fa el hu mk ro";
     const string Extra = "uk he no bn ur ta bg hr sk sl et lv lt mt km lo my sw ca";
 
@@ -133,7 +135,7 @@ internal static class CaptionLanguages
         string id = (asrId ?? "").Trim().ToLowerInvariant().Replace('_','-');
         // https://huggingface.co/netease-youdao/Confucius4-R2T2#supported-languages
         if (id.StartsWith("r2t2-", StringComparison.Ordinal))
-            return ("auto en zh ja ko " + Common).Split(' ');
+            return R2Languages();
         // https://huggingface.co/Qwen/Qwen3-ASR-1.7B#released-models-description-and-download
         if (id == "qwen3-asr" || id.StartsWith("qwen3-asr-", StringComparison.Ordinal))
             return ("auto en zh ja ko yue " + Common + " " + More + " fil").Split(' ');

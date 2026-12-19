@@ -116,18 +116,81 @@ public sealed partial class CaptionService {
         catch(System.Security.SecurityException){return false;}
         catch(InvalidOperationException){return false;}
     }
-    long retrySharing;
-    bool PreferShared(string asr){
-        return options.ShareAsr && StreamSegments.Now>=retrySharing && CanShare(asr);
+    // A weak speech score is common during singing and must not be
+    // mistaken for a playback gap. Check PCM on the capture thread.
+    internal sealed class SharingRecovery {
+        long retryAt,lastSound;
+        int nextEpoch=-1;
+        int browser;
+        SpeechStep missed;
+        string previousKey;
+        bool wasShared;
+        internal bool Handoff {get;private set;}
+        // Carry only the unheard final through the immediate backend switch.
+        // Never enqueue a delayed replay after a pause, edit or new browser.
+        internal void Remember(int pid,SpeechStep final){
+            browser=pid;
+            missed=final;
+        }
+        internal SpeechStep TakeMiss(int pid,int epoch,long now){
+            var clip=missed;
+            missed=null;
+            if(!Handoff || clip==null || pid!=browser || epoch!=clip.Epoch+1 ||
+                now-clip.Captured>3500)return null;
+            clip.Epoch=epoch;
+            return clip;
+        }
+        internal void Defer(long now){
+            Interlocked.Exchange(ref lastSound,now);
+            Volatile.Write(ref retryAt,now+30000);
+        }
+        internal void Observe(short[] pcm,long now){
+            if(Volatile.Read(ref retryAt)==0)return;
+            foreach(short x in pcm){
+                if(x>-32 && x<32)continue;
+                Interlocked.Exchange(ref lastSound,now);
+                return;
+            }
+        }
+        internal bool CanRetry(long now){
+            return retryAt==0 || (now>=retryAt && now-Volatile.Read(ref lastSound)>=8000);
+        }
+        internal void End(int epoch,string key,bool sharing){
+            nextEpoch=epoch+1;
+            previousKey=key;
+            wasShared=sharing;
+        }
+        internal void Reset(){
+            missed=null;
+            nextEpoch=-1;
+            Handoff=false;
+            Volatile.Write(ref retryAt,0);
+        }
+        internal bool Begin(int epoch,string key,bool available,long now){
+            // Only a worker-initiated return can preserve the previous
+            // caption. A user edit, pause, rescan or model change starts anew.
+            bool continuing=epoch==nextEpoch && key!=null && key==previousKey;
+            if(!continuing)Reset();
+            bool sharing=available && CanRetry(now);
+            Handoff=continuing && wasShared!=sharing;
+            if(sharing)Volatile.Write(ref retryAt,0);
+            else if(Handoff && retryAt==0)Defer(now); // The host disappeared.
+            return sharing;
+        }
+    }
+    readonly SharingRecovery recovery=new SharingRecovery();
+    void ObservePlayback(short[] block){
+        recovery.Observe(block,StreamSegments.Now);
     }
     bool ModelsChanged(string asr,string revision,bool sharing=false){
         string nextId;
         var files=ModelSources.Resolve(out nextId);
         var model=Volatile.Read(ref requested);
         return asr!=nextId || revision!=(files==null?null:files.Revision) || (model!=null && !model.IsCurrent)
-            || (files!=null && sharing!=PreferShared(asr));
+            || (files!=null && sharing!=(options.ShareAsr && recovery.CanRetry(StreamSegments.Now) && CanShare(asr)));
     }
     void Ready(){
+        if(recovery.Handoff)return;
         update(Volatile.Read(ref requested)==null && options.NeedsTranslationSetup
             ? "当前仅显示原文。点击“模型”选择本地 Qwen 翻译模型" : "","",false);
     }
@@ -143,6 +206,7 @@ public sealed partial class CaptionService {
                     // Capture has stopped and native inference has returned.
                     // Do not reload on a rescan, a settings edit or a spurious wake.
                     if(SleepDue){
+                        recovery.Reset();
                         Interlocked.Increment(ref generation);
                         if(stream!=null){stream.Dispose();stream=null;}
                         if(translator!=null){translator.Dispose();translator=null;}
@@ -153,6 +217,7 @@ public sealed partial class CaptionService {
                         continue;
                     }
                     if(paused){
+                        recovery.Reset();
                         long left=Volatile.Read(ref sleepAt)-StreamSegments.Now;
                         wake.WaitOne((int)Math.Max(0,Math.Min(Int32.MaxValue,left)));
                         continue;
@@ -166,13 +231,16 @@ public sealed partial class CaptionService {
                     var files=ModelSources.Resolve(out asr);
                     // Resolve and validate our own pair first, even when an
                     // optional host is present. Never lose the offline path.
-                    if(force)retrySharing=0;
-                    bool sharing=files!=null && PreferShared(asr);
                     string key=files==null?null:files.Revision;
+                    if(force)recovery.Reset();
+                    bool sharing=recovery.Begin(epoch,key,files!=null && config.ShareAsr && CanShare(asr),StreamSegments.Now);
+                    if(recovery.Handoff)LatencyProbe.Note(sharing?"shared_resumed":"shared_fallback",null,0);
                     if(stream!=null && (sharing || force || loadedKey!=key)){
                         stream.Dispose();stream=null;loadedKey=null;
                     }
-                    if(sharing || force || failedKey!=key)failedKey=null;
+                    // A successful host connection doesn't repair a broken
+                    // local decoder. Retry the pair on rescan or replacement.
+                    if(force || failedKey!=key)failedKey=null;
                     TranslationModel target=Volatile.Read(ref requested);
                     if(target!=null && !target.IsCurrent){
                         var replacement=TranslationModel.FromFile(target.PathName);
@@ -214,7 +282,8 @@ public sealed partial class CaptionService {
                         if(original)p.Target="original";
                         if(!sharing && files!=null && key!=failedKey && stream==null){
                             try{
-                                update("正在准备 R2T2 流式听写…","",false);
+                                if(!recovery.Handoff)update("正在准备 R2T2 流式听写…","",false);
+                                LatencyProbe.Note("r2_load",null,0);
                                 stream=new R2Decoder(files.Speech,files.Projector);
                                 loadedKey=key;
                                 stream.Update(new short[6400],false);
@@ -222,6 +291,7 @@ public sealed partial class CaptionService {
                             }catch(Exception){
                                 if(stream!=null)stream.Dispose();
                                 stream=null;failedKey=key;
+                                recovery.Reset();
                                 LatencyProbe.Note("load_error",null,0);
                                 continue;
                             }
@@ -242,6 +312,7 @@ public sealed partial class CaptionService {
                             catch(Exception){
                                 failedKey=loadedKey;
                                 stream.Dispose();stream=null;
+                                recovery.Reset();
                                 LatencyProbe.Note("stream_error",null,0);
                             }
                         }else if(sharing && p.Mode=="stream"){
@@ -250,13 +321,15 @@ public sealed partial class CaptionService {
                         }else CaptureSession(pid,epoch,translator,key,p,asr,sharing);
                         // Host availability can change without a settings edit.
                         // Reject queued callbacks from the previous capture.
-                        Interlocked.CompareExchange(ref generation,epoch+1,epoch);
+                        if(Interlocked.CompareExchange(ref generation,epoch+1,epoch)==epoch)
+                            recovery.End(epoch,key,sharing);
                     }
                     catch(Exception){ if(Active(epoch)) Status("未能连接 Chrome 音频，正在重试…"); }
                 }
         }finally{if(stream!=null)stream.Dispose();if(translator!=null)translator.Dispose();}
     }
     void Status(string text){
+        recovery.Reset();
         if(!paused && !exit.IsCancellationRequested)update(text,"",false);
         wake.WaitOne(1800);
     }
@@ -268,8 +341,7 @@ public sealed partial class CaptionService {
     }
     void SharedUnavailable(int epoch){
         if(!Active(epoch))return;
-        retrySharing=StreamSegments.Now+30000;
-        update("共用听写暂不可用，正在切回独立听写…","",false);
+        recovery.Defer(StreamSegments.Now);
     }
     void CaptureSession(int pid,int epoch,LocalQwen translator,string revision,Preferences p,string asr,bool sharing){
         using(var speech=new LazySpeech(sharing?asr:null))
@@ -283,7 +355,10 @@ public sealed partial class CaptionService {
             },p.Mode=="stream");
             current=detector;
             var t=new Thread(new ThreadStart(delegate{
-                try {ChromeAudio.Capture(pid,detector.Append,cancel.Token);}
+                try {ChromeAudio.Capture(pid,block=>{
+                    ObservePlayback(block);
+                    detector.Append(block);
+                },cancel.Token);}
                 catch(Exception){}
             })){IsBackground=true,Name="Chrome playback"};
             t.SetApartmentState(ApartmentState.MTA); t.Start();

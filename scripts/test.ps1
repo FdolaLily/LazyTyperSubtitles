@@ -23,6 +23,10 @@ function Get-SpeechReference {
 
 function Invoke-CaptionCheck([string] $Name, [string[]] $Arguments, [string] $Exe = (Join-Path $out "$Name.exe")) {
     $test = @(Join-Path $root "tests\$Name.cs")
+    if ($Name -eq 'PacingSmoke') {
+        $test += (Join-Path $root 'tests\SongGateSmoke.cs')
+        $test += (Join-Path $root 'tests\SessionSmoke.cs')
+    }
     if ($Name -in 'StreamingSmoke','PortableSmoke') { $test += (Join-Path $root 'tests\SpeechSmoke.cs') }
     & $compiler @options "/out:$exe" "/main:$Name" @src @test
     if ($LASTEXITCODE -ne 0) { throw "Compilation failed for $Name" }

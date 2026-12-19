@@ -55,6 +55,13 @@ public sealed class R2Decoder : IDisposable
 
     public string Update(short[] accumulated16kMonoPcm, bool final)
     {
+        bool retried;
+        return Update(accumulated16kMonoPcm,final,null,false,out retried);
+    }
+
+    internal string Update(short[] accumulated16kMonoPcm, bool final, string retryCode, bool supplemental, out bool retried)
+    {
+        retried=false;
         if (accumulated16kMonoPcm == null) throw new ArgumentNullException("accumulated16kMonoPcm");
         lock (gate)
         {
@@ -63,7 +70,7 @@ public sealed class R2Decoder : IDisposable
             if (n < previousLength || (finished && n > previousLength))
                 throw new InvalidOperationException("Reset the decoder before starting a new utterance.");
             if (n > previousLength || (final && !finished && n>0 &&
-                ((preview.Length==0 && preferEnglish) || CaptionLanguages.MixedJapanese(preview))))
+                ((preview.Length==0 && (preferEnglish || retryCode!=null)) || CaptionLanguages.MixedJapanese(preview))))
             {
                 float[] features = encoder.Encode(accumulated16kMonoPcm);
                 if (features.Length > 0)
@@ -84,7 +91,15 @@ public sealed class R2Decoder : IDisposable
                         language="English";
                         committed=lm.R2Continue(features,stable,true,ref language,out hypothesis,reserve,racing);
                     }
-                    if(CaptionLanguages.MixedJapanese(hypothesis)){
+                    // An empty final or unusable weak window may retry once
+                    // with the same features. Never replace a committed prefix.
+                    bool weak=supplemental && !CaptionService.AutoRetry.Plausible(hypothesis,null);
+                    if(final && stable.Length==0 && detecting && (weak || (retryCode!=null && hypothesis.Length==0))){
+                        retried=true;
+                        language=CaptionLanguages.AsrName(retryCode);
+                        committed=lm.R2Continue(features,"",true,ref language,out hypothesis,reserve,false,weak);
+                    }
+                    if(!retried && CaptionLanguages.MixedJapanese(hypothesis)){
                         // Do not feed an accidental language switch into the next
                         // window. A final can be checked once using the same audio.
                         if(!final)committed=stable;
@@ -230,14 +245,38 @@ public sealed partial class LocalQwen
         finally { pos.Free(); audio.Free(); }
     }
 
-    internal string R2Continue(float[] features, string stable, bool final, ref string language, out string hypothesis,int reserve,bool racing)
+    [DllImport(L, CallingConvention=C)] static extern IntPtr llama_get_logits_ith(IntPtr context,int index);
+    // A weak musical window can yield "language None" even with vocals.
+    // Compare the model's supported language tokens after the same audio.
+    // Use recent context only to resolve a close choice. Do not pick a
+    // fixed default language for every soundtrack.
+    string R2Candidate(string recent)
+    {
+        IntPtr logits=llama_get_logits_ith(context,-1);
+        if(logits==IntPtr.Zero)return recent;
+        string best="";
+        float score=float.NegativeInfinity;
+        var value=new float[1];
+        foreach(string code in CaptionLanguages.R2Languages()){
+            if(code=="auto")continue;
+            string name=CaptionLanguages.AsrName(code);
+            int[] ids=R2Tokens(" "+name,false,false);
+            if(ids.Length!=1 || ids[0]<0)continue;
+            Marshal.Copy(IntPtr.Add(logits,ids[0]*sizeof(float)),value,0,1);
+            float candidate=value[0]+(name==recent?1f:0);
+            if(candidate>score){best=name;score=candidate;}
+        }
+        return best;
+    }
+
+    internal string R2Continue(float[] features, string stable, bool final, ref string language, out string hypothesis,int reserve,bool racing,bool selectLanguage=false)
     {
         int dim = llama_model_n_embd_inp(model);
         if (dim <= 0 || features.Length % dim != 0) throw new InvalidDataException("R2T2 embedding size mismatch.");
         int rows = features.Length / dim;
         string vocabulary=racing && language=="English" ? RaceVocabulary : "";
         int[] beginning = R2Tokens("<|im_start|>system\n"+vocabulary+"<|im_end|>\n<|im_start|>user\n<|audio_start|>",true,true);
-        string hint = String.IsNullOrEmpty(language) ? "" : "language "+language+"<asr_text>";
+        string hint = selectLanguage ? "language" : String.IsNullOrEmpty(language) ? "" : "language "+language+"<asr_text>";
         int[] tail = R2Tokens(AfterAudio + hint + stable, false, true);
         if (rows < 1 || rows > BatchSize || rows + beginning.Length + tail.Length + MaxResponse > 1024)
             throw new InvalidOperationException("R2T2 needs a new speech boundary.");
@@ -250,6 +289,13 @@ public sealed partial class LocalQwen
         R2Audio(features, rows, beginning.Length);
         Marshal.Copy(tail, 0, buffer, tail.Length);
         Decode(tail.Length);
+        if(selectLanguage){
+            language=R2Candidate(language);
+            if(String.IsNullOrEmpty(language)){hypothesis="";return "";}
+            int[] suffix=R2Tokens(" "+language+"<asr_text>",false,true);
+            Marshal.Copy(suffix,0,buffer,suffix.Length);
+            Decode(suffix.Length);
+        }
         var ids = new int[MaxResponse];
         int n = 0;
         while (n < ids.Length)

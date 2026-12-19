@@ -136,6 +136,19 @@ class StreamingSmoke
         var chinese=MakeChineseClip();
         using(var decoder=new R2Decoder(files.Speech,files.Projector))
         {
+            // Exercise the native language-token selection on a deliberately
+            // empty window. The VAD normally keeps silence out of this path.
+            decoder.Reset("auto");
+            bool retried;
+            decoder.Update(new short[80000],true,null,true,out retried);
+            if(!retried || !CaptionLanguages.R2Languages().Any(code=>code!="auto" &&
+                    CaptionLanguages.AsrName(code)==decoder.Language))
+                throw new InvalidOperationException("Missing R2T2 retry language.");
+            decoder.Reset("auto");
+            string speech=decoder.Update(SpeechSmoke.MakeClip(),true,"ja",false,out retried);
+            if(retried || !Regex.IsMatch(speech,"(?i)hello.*game"))
+                throw new InvalidOperationException("Recent language must never override clear English.");
+            Console.WriteLine("Automatic retry and new language onset passed.");
             CheckClip(decoder,english,"en",false);
             CheckClip(decoder,english,"auto",false);
             CheckFastLoop(decoder,true);

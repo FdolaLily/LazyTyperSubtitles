@@ -8,15 +8,58 @@ using System.Text.RegularExpressions;
 
 public sealed partial class CaptionService
 {
-    // MCP re-decodes each cumulative clip. Only carry a hint within that
-    // clip, and never change the saved language or reuse a previous line.
+    // Always start a new clip in auto. Keep only a short-lived language
+    // code for one retry of an empty final, never the words or a forced result.
+    internal sealed class AutoRetry
+    {
+        string code;
+        long end;
+        internal void Observe(SpeechStep step,string label,string text)
+        {
+            if(!step.Final || text.Length==0 || step.LastVoice<=0)return;
+            string detected=CaptionLanguages.PhraseSource("auto",label,text);
+            if(CaptionLanguages.ClearJapanese(text))detected="ja";
+            if(detected=="auto" || CaptionLanguages.MixedJapanese(text) ||
+                Regex.Matches(text,@"\p{L}").Count<3 ||
+                Array.IndexOf(CaptionLanguages.R2Languages(),detected)<0){
+                code=null;
+                return;
+            }
+            code=detected;
+            end=step.LastVoice;
+        }
+        internal string Hint(SpeechStep step)
+        {
+            if(code==null || !step.Final || step.Samples.Length<24000 ||
+                step.Start<end-256 || step.Start-end>5000 || step.LastVoice-end>12000)return null;
+            return code;
+        }
+        internal static bool Plausible(string text,string hint)
+        {
+            if(!IsSpeech(text) || CaptionLanguages.MixedJapanese(text) ||
+                Regex.Matches(text,@"\p{L}").Count<4 ||
+                Regex.IsMatch(text,@"(?i)(?:<\||<asr_text>|^[^\p{L}]*(?:music|bgm|音楽|音乐|伴奏|拍手|applause)[^\p{L}]*$)"))return false;
+            string letters=Regex.Replace(text,@"[^\p{L}]","").ToLowerInvariant();
+            if(Regex.IsMatch(letters,@"^(.{1,12})\1{2,}$|(.{2,16})\2{4,}"))return false;
+            if(hint=="ja")return CaptionLanguages.ClearJapanese(text);
+            if(hint=="en")return CaptionLanguages.EnglishOnset(text);
+            return hint==null || CaptionLanguages.PhraseSource("auto",CaptionLanguages.AsrName(hint),text)==hint;
+        }
+    }
+
+    // MCP re-decodes each cumulative clip. A same-clip preview takes
+    // precedence over any nearby language evidence.
     internal sealed class SharedRecognition
     {
         readonly string source;
         readonly Func<short[],string,string> listen;
+        readonly AutoRetry recent=new AutoRetry();
         string hint, fallback;
-        int segment=-1,emptyFinals;
-        internal bool Stalled { get { return emptyFinals>=3; } }
+        bool hadDraft,heard;
+        int segment=-1,emptyFinals,emptySamples;
+        internal bool Stalled { get { return emptyFinals>=3 ||
+            (source=="auto" && emptyFinals>=2 && emptySamples>=(heard?48000:36000)); } }
+        internal bool CanReplay { get { return !hadDraft && source=="auto"; } }
 
         internal SharedRecognition(string source,Func<short[],string,string> listen)
         {
@@ -33,6 +76,7 @@ public sealed partial class CaptionService
                 segment=step.Segment;
                 hint=source=="en" ? "auto" : source;
                 fallback=null;
+                hadDraft=false;
             }
             string detected;
             string text=Read(step.Samples,hint,out detected);
@@ -43,24 +87,37 @@ public sealed partial class CaptionService
             else if(hint=="en" && CaptionLanguages.EastAsian(text))retry="auto";
             else if(step.Final && text.Length==0)
                 retry=hint=="auto" ? fallback ?? (source=="en"?"en":null) : "auto";
+            bool nearby=source=="auto" && step.Final && !hadDraft && text.Length==0 && retry==null;
+            if(nearby)retry=recent.Hint(step);
             if(retry!=null && retry!=hint){
+                LatencyProbe.Note("asr_retry",step,0);
                 string label;
                 string revised=Read(step.Samples,retry,out label);
-                if(mixed ? CaptionLanguages.ClearJapanese(revised) : revised.Length!=0 && !CaptionLanguages.MixedJapanese(revised)){
+                if(nearby ? AutoRetry.Plausible(revised,retry) :
+                    mixed ? CaptionLanguages.ClearJapanese(revised) : revised.Length!=0 && !CaptionLanguages.MixedJapanese(revised)){
+                    if(text.Length==0)LatencyProbe.Note("asr_recovered",step,revised.Length);
                     text=revised;
                     detected=label;
                 }
             }
+            if(step.Supplemental && !AutoRetry.Plausible(text,null))text="";
+            if(text.Length>0)heard=true;
             if(!step.Final && text.Length!=0){
+                hadDraft=true;
                 string code=CaptionLanguages.PhraseSource("auto",detected,text);
                 fallback=code=="auto"?null:code;
                 if(source=="en")hint=CaptionLanguages.EnglishOnset(text)?"en":code=="ja"?"ja":"auto";
             }
             if(step.Final){
-                // Short interjections often yield no words. A run of empty,
-                // voiced windows is a failed recognizer even if MCP still replies.
-                if(text.Length!=0)emptyFinals=0;
-                else if(step.Samples.Length>=16000)emptyFinals++;
+                // Count voiced time as well as empty clips. Before the first
+                // words, a short onset followed by a longer miss is significant.
+                // Ignore speculative weak windows and very brief interjections.
+                if(source=="auto" && retry==null)recent.Observe(step,detected,text);
+                if(text.Length!=0)emptyFinals=emptySamples=0;
+                else if(!step.Supplemental && step.Samples.Length>=(source=="auto" && !heard?10240:16000)){
+                    emptyFinals++;
+                    emptySamples+=step.Samples.Length;
+                }
             }
             if(text.Length==0)LatencyProbe.Note("asr_empty",step,0);
             return text;
@@ -106,11 +163,18 @@ public sealed partial class CaptionService
             bool english=p.Source=="en" || p.Source=="auto";
             bool streaming=p.Mode=="stream";
             var race=new RacingContext();
+            var recent=new AutoRetry();
             var speech=shared==null?null:new SharedRecognition(p.Source,shared.Transcribe);
+            var missed=recovery.TakeMiss(pid,epoch,StreamSegments.Now);
+            if(recognizer!=null && missed!=null){
+                LatencyProbe.Note("handoff_final",missed,missed.Samples.Length/16);
+                steps.Add(missed);
+            }
             var detector=new StreamSegments(step=>{
                 if(!Active(epoch))return;
                 step.Epoch=epoch;
                 LatencyProbe.Note("step",step,0);
+                if(step.Supplemental)LatencyProbe.Note("supplemental",step,step.Samples.Length/16);
                 if(!step.Final && steps.Count>=8){
                     LatencyProbe.Note("preview_dropped",step,0);
                     return;
@@ -126,6 +190,7 @@ public sealed partial class CaptionService
             streamMeter=detector;
             var capture=new Thread(new ThreadStart(delegate{
                 try{ChromeAudio.Capture(pid,block=>{
+                    ObservePlayback(block);
                     detector.Append(block);LatencyProbe.Observe(block);
                 },stop.Token);}
                 catch(Exception){}
@@ -164,10 +229,14 @@ public sealed partial class CaptionService
                         string text;
                         try{text=speech.Transcribe(step);}
                         catch(Exception){SharedUnavailable(epoch);return;}
-                        step.Samples=null;
                         step.AsrDone=StreamSegments.Now;
                         if(!Active(epoch) || !CanShare(model.Id))return;
-                        if(speech.Stalled){SharedUnavailable(epoch);return;}
+                        if(speech.Stalled){
+                            if(speech.CanReplay)recovery.Remember(pid,step);
+                            SharedUnavailable(epoch);
+                            return;
+                        }
+                        step.Samples=null;
                         if(!step.Final && steps.Count>0 && (steps.Any(s=>s.Final) ||
                             (last.Text.Length!=0 && step.AsrDone-last.Updated<800)))continue;
                         if(english && SpeechCleanup.Language(text,CaptionLanguages.PhraseSource(p.Source,null,text))=="en"){
@@ -178,13 +247,24 @@ public sealed partial class CaptionService
                         RenderPhrase(new CaptionPhrases.Phrase{Step=step,Text=text},translator,p,last,null);
                         continue;
                     }
-                    string stable=recognizer.Update(step.Samples,step.Final);
+                    string retry=p.Source=="auto" ? recent.Hint(step) : null;
+                    bool retried;
+                    string stable=recognizer.Update(step.Samples,step.Final,retry,step.Supplemental,out retried);
                     step.Samples=null;
                     step.AsrDone=StreamSegments.Now;
                     if(!Active(epoch))break;
                     if(!step.Final && (p.Mode=="sentence" || (!streaming && steps.Count>0 && step.AsrDone-step.Captured>225)))continue;
                     string preview=recognizer.Preview;
                     string detected=recognizer.Language;
+                    if(step.Final){
+                        if(retried){
+                            LatencyProbe.Note("asr_retry",step,0);
+                            if(!AutoRetry.Plausible(stable,step.Supplemental?null:retry))stable="";
+                            if(stable.Length>0)LatencyProbe.Note("asr_recovered",step,stable.Length);
+                        }
+                        else if(p.Source=="auto")recent.Observe(step,detected,stable);
+                        if(stable.Length==0)LatencyProbe.Note("asr_empty",step,0);
+                    }
                     if(!step.Final && p.Mode=="balanced" && english && last.Text.Length==0 &&
                         step.Continuous && step.AsrDone-step.Start<1250 && Regex.Matches(preview,@"\S+").Count<4 &&
                         SpeechCleanup.Language(preview,CaptionLanguages.PhraseSource(p.Source,detected,preview))=="en")continue;

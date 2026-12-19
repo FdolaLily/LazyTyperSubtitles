@@ -70,6 +70,7 @@ sealed partial class Subtitles : Form
 
     public Subtitles() : this(Preferences.Load())
     {
+        captions.Current=service.Current;
         pendingStart=delegate{service.Start();BeginInvoke((Action)FirstRun);};
         Shown+=delegate{
             PaintOverlay();StartWhenReady();anim.Start();
