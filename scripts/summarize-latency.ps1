@@ -11,7 +11,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-function Get-LatencySummary([double[]] $Milliseconds) {
+function Get-LatencySummary([double[]] $Milliseconds, [switch] $IncludeMin) {
     $values = @($Milliseconds | Sort-Object)
     $n = $values.Count
     $stats = [ordered]@{
@@ -21,6 +21,7 @@ function Get-LatencySummary([double[]] $Milliseconds) {
         sub1sCount = 0
         sub1sPct = $null
     }
+    if ($IncludeMin) { $stats.minMs = if ($n) { $values[0] } else { $null } }
     if ($n) {
         $mid = [int][Math]::Floor($n / 2)
         $stats.medianMs = if ($n % 2) { $values[$mid] } else {
@@ -39,7 +40,11 @@ function Get-SegmentSummary([object[]] $Segments) {
     $twoHan = @()
     $afterVoice = @()
     $afterOnset = @()
+    $speechMs = 0
+    $drafts = 0
     foreach ($s in $Segments) {
+        $speechMs += [Math]::Max(0.0, $s.voiceEnd - $s.onset)
+        $drafts += $s.previews
         if ($null -ne $s.first) { $firstHan += $s.first - $s.onset }
         if ($null -ne $s.two) { $twoHan += $s.two - $s.onset }
         if ($null -ne $s.last) {
@@ -49,6 +54,9 @@ function Get-SegmentSummary([object[]] $Segments) {
     }
     return [ordered]@{
         completeSegments = $Segments.Count
+        speechMs = $speechMs
+        partialHanPaints = $drafts
+        partialHanPaintsPerSpeechMinute = if ($speechMs) { [Math]::Round(60000.0 * $drafts / $speechMs, 2) }
         withoutChinesePaint = $Segments.Count - $firstHan.Count
         withoutFinalChinesePaint = $Segments.Count - $afterVoice.Count
         onsetToFirstHan = Get-LatencySummary $firstHan
@@ -69,13 +77,31 @@ $end = $rows | Where-Object { $_.event -eq 'end' } | Select-Object -First 1
 $from = [long]$ready.t + 1000 * $WarmupSec
 $until = if ($end) { [long]$end.t } else { [long]$rows[-1].t }
 
+# Pace covers all display activity since ready, even unfinished segments.
+# Only explicit change events count. Older traces cannot establish this rate.
+$paceMs = [Math]::Max(0.0, $until - [long]$ready.t)
+$previews = $changes = $filtered = $cleaned = 0
+$previousChange = $null
+$intervals = [Collections.Generic.List[double]]::new()
+
 # Use the final step to define the cohort, including segments with no text.
 # A first paint can occur much earlier, so collect paints in a second pass.
 $complete = @{}
 $oldLengths = @()
 foreach ($row in $rows) {
     $time = [long]$row.t
-    if ($time -lt $from -or $time -gt $until) { continue }
+    if ($time -lt [long]$ready.t -or $time -gt $until) { continue }
+    switch ($row.event) {
+        'paint'    { if ($row.final -eq '0') { $previews++ } }
+        'filtered' { if ($row.final -eq '1') { $filtered++ } }
+        'cleaned'  { if ($row.final -eq '1') { $cleaned++ } }
+        'change'   {
+            $changes++
+            if ($null -ne $previousChange) { $intervals.Add($time - $previousChange) }
+            $previousChange = $time
+        }
+    }
+    if ($time -lt $from) { continue }
     if ($row.event -eq 'old_audio') {
         # The baseline has no onset field. chars holds the emitted clip length.
         $oldLengths += [long]$row.chars
@@ -88,14 +114,18 @@ foreach ($row in $rows) {
             first = $null
             two = $null
             last = $null
+            previews = 0
         }
     }
 }
 foreach ($row in $rows) {
-    if ($row.event -ne 'paint' -or [int]$row.chars -lt 1) { continue }
+    # A matching final caption may already be on screen, without a repaint.
+    if ($row.event -ne 'paint' -and !($row.event -eq 'confirmed' -and $row.final -eq '1')) { continue }
+    if ([int]$row.chars -lt 1) { continue }
     $s = $complete[$row.segment]
     $time = [long]$row.t
     if (!$s -or $time -lt $s.onset -or $time -gt $until) { continue }
+    if ($row.event -eq 'paint' -and $row.final -eq '0') { $s.previews++ }
     if ($null -eq $s.first -or $time -lt $s.first) { $s.first = $time }
     if ([int]$row.chars -ge 2 -and ($null -eq $s.two -or $time -lt $s.two)) { $s.two = $time }
     if ($row.final -eq '1' -and ($null -eq $s.last -or $time -lt $s.last)) { $s.last = $time }
@@ -113,4 +143,14 @@ $segments = @($complete.Values)
     natural = Get-SegmentSummary @($segments | Where-Object { !$_.continuation })
     continuation = Get-SegmentSummary @($segments | Where-Object { $_.continuation })
     oldAudioLength = Get-LatencySummary $oldLengths
+    pace = [ordered]@{
+        durationMs = $paceMs
+        previewCount = $previews
+        previewsPerMinute = if ($paceMs) { [Math]::Round(60000.0 * $previews / $paceMs, 2) }
+        changeCount = $changes
+        changesPerMinute = if ($paceMs -and $changes) { [Math]::Round(60000.0 * $changes / $paceMs, 2) }
+        changeInterval = Get-LatencySummary $intervals.ToArray() -IncludeMin
+        filteredFinalCount = $filtered
+        cleanedFinalCount = $cleaned
+    }
 } | ConvertTo-Json -Depth 5

@@ -43,6 +43,10 @@ class TranslationSmoke
                     Verify(model, line, "红.*包");
                     Verify(model, "Chat, where did that blue car go?", "蓝.*车");
                     Verify(model, "Do not open the door!", "门");
+                    string phrase=SpeechCleanup.English("Uh, chat, I, I can't find the blue key, bro.",true);
+                    string caption=SpeechCleanup.Chinese(Verify(model, phrase, "蓝.*钥匙"));
+                    if(!Regex.IsMatch(caption,"不|没|无法") || Regex.IsMatch(caption,"嗯|呃|兄弟|弹幕"))
+                        throw new InvalidOperationException("Expected a concise negative answer without fillers.");
                     Verify(model, line, "红.*包");
                 }
                 model.Dispose();

@@ -45,7 +45,11 @@ internal static class LatencyProbe
     }
     internal static void Paint(SpeechStep p,string caption){
         if(output==null||p==null)return;
+        Note("change",p,caption.Length);
         Note("paint",p,Regex.Matches(caption,@"[\u3400-\u9fff]").Count);
+    }
+    internal static void Confirm(SpeechStep p,string visible){
+        if(output!=null)Note("confirmed",p,Regex.Matches(visible,@"[\u3400-\u9fff]").Count);
     }
     static long Rel(long t){return t==0?0:t-start;}
     internal static void Note(string kind,SpeechStep p,int n){

@@ -117,8 +117,8 @@ internal sealed class StreamSegments
         if(count>=due && active>=3)
         {
             Emit(false);
-            // 160 ms cadence for the onset. Later words can use longer blocks.
-            due=count+(count<32 ? 5 : count<80 ? 8 : 10);
+            // 128 ms cadence for the onset. Later words can use longer blocks.
+            due=count+(count<32 ? 4 : count<80 ? 8 : 10);
         }
     }
     void Emit(bool final)

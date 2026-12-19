@@ -32,9 +32,10 @@ sealed class Subtitles : Form
     readonly CaptionButton bilingual=new CaptionButton(CaptionButton.Part.Languages);
     readonly CaptionButton quit=new CaptionButton(CaptionButton.Part.Close);
     readonly ToolTip help=new ToolTip(){InitialDelay=500,ReshowDelay=150,AutoPopDelay=5000};
-    readonly System.Windows.Forms.Timer anim=new System.Windows.Forms.Timer(){Interval=150};
+    readonly System.Windows.Forms.Timer anim=new System.Windows.Forms.Timer(){Interval=50};
     readonly Font[] sizes=new Font[8];
     TranslationModel choice;
+    readonly CaptionQueue captions=new CaptionQueue();
     SpeechStep pendingPaint;
     string mode;
     ContextMenuStrip popup;
@@ -99,6 +100,7 @@ sealed class Subtitles : Form
             service.Start();anim.Start();
         };
         anim.Tick+=delegate{
+            ShowNextCaption();
             LatencyProbe.Tick();
             if(mode!=service.Recognition){mode=service.Recognition;UpdateModel();}
             int v=paused?0:service.Meter;
@@ -177,6 +179,7 @@ sealed class Subtitles : Form
     void Choose(TranslationModel entry)
     {
         if(entry.SameAs(choice) && File.Exists(entry.PathName))return;
+        captions.Reset();
         choice=entry;
         UpdateModel();
         shown="正在切换到 "+entry.Name+"…";original="";speaking=false;
@@ -195,6 +198,7 @@ sealed class Subtitles : Form
     }
     void Toggle()
     {
+        captions.Reset();
         paused=!paused;
         service.SetPaused(paused);
         pause.Active=paused;pause.AccessibleName=paused?"继续":"暂停";
@@ -213,16 +217,24 @@ sealed class Subtitles : Form
     {
         OnUI(delegate{
             if(paused)return;
-            shown=zh;original=raw;speaking=true;
-            LayoutLines();
-            pendingPaint=stamp;
-            cn.Refresh();
+            captions.Offer(zh,raw,stamp);
+            ShowNextCaption();
         });
+    }
+    void ShowNextCaption()
+    {
+        var frame=captions.Take(StreamSegments.Now);
+        if(frame==null)return;
+        shown=frame.Zh;original=frame.En;speaking=true;
+        LayoutLines();
+        pendingPaint=frame.Step;
+        cn.Refresh();
     }
     void Publish(string zh,string raw,bool ok)
     {
         OnUI(delegate{
             if(paused)return;
+            captions.Reset();
             shown=zh;original=raw;speaking=ok;
             LayoutLines();
         });

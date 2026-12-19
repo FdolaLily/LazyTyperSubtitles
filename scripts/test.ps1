@@ -25,6 +25,8 @@ function Invoke-CaptionCheck([string] $Name, [string[]] $Arguments) {
 }
 
 Invoke-CaptionCheck 'SettingsSmoke'
+Invoke-CaptionCheck 'CleanupSmoke'
+Invoke-CaptionCheck 'PacingSmoke'
 if ($SettingsOnly) { return }
 $speech = Get-ChildItem -LiteralPath "$env:WINDIR\Microsoft.NET\assembly\GAC_MSIL\System.Speech" -Filter 'System.Speech.dll' -File -Recurse | Select-Object -First 1
 if (!$speech) { throw 'System.Speech is missing.' }

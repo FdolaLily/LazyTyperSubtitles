@@ -85,21 +85,39 @@ public sealed partial class CaptionService
                     step.Samples=null;
                     step.AsrDone=StreamSegments.Now;
                     if(!Active(epoch))break;
-                    string text=TrimRecognition(step.Final?stable:recognizer.Preview);
-                    if(text.Length==0 && step.Final)text=previous;
-                    if(text.Length==0)continue;
-                    LatencyProbe.Note("words",step,text.Length);
-                    if(!step.Final && previous.Length>0 && (text==previous ||
-                        (step.AsrDone-lastUpdate<(previous.Length<8 ? 120 : 300) && text.Length-previous.Length<8)))continue;
+                    // Preview includes the provisional token. Later updates can
+                    // afford to wait for the stable prefix before retranslation.
+                    string raw=TrimRecognition(step.Final || previous.Length!=0 ? stable : recognizer.Preview);
+                    if(raw.Length>0)LatencyProbe.Note("words",step,raw.Length);
+                    string text=SpeechCleanup.English(raw,step.Final);
+                    if(text.Length==0){
+                        if(raw.Length!=0)LatencyProbe.Note("filtered",step,raw.Length);
+                        if(step.Final && Present!=null)Present("","",step);
+                        continue;
+                    }
+                    if(text!=raw)LatencyProbe.Note("cleaned",step,text.Length);
+                    // Don't put a late revision in front of a likely final.
+                    if(!step.Final && previous.Length!=0 && step.Captured-step.LastVoice>=96)continue;
+                    if(!step.Final)text=PhrasePacer.Preview(text);
+                    if(!step.Final && !PhrasePacer.Ready(text,previous,step.AsrDone-step.Start,
+                        step.AsrDone-lastUpdate))continue;
                     if(text!=previous || zh.Length==0){
-                        try{zh=translator.Translate(text);}
+                        try{
+                            string result=translator.Translate(text);
+                            zh=SpeechCleanup.Chinese(result);
+                            if(zh.Length==0){
+                                LatencyProbe.Note("filtered",step,0);
+                                if(step.Final && Present!=null)Present("","",step);
+                                continue;
+                            }
+                            if(zh!=result)LatencyProbe.Note("zh_cleaned",step,zh.Length);
+                        }
                         catch(Exception){
                             LatencyProbe.Note("translation_error",step,0);
                             zh="";
                             if(step.Final && Active(epoch))update("本段翻译失败，正在继续听写…","",false);
                             continue;
                         }
-                        if(String.IsNullOrWhiteSpace(zh))continue;
                         if(zh.Length>165)zh=zh.Substring(0,164)+"…";
                     }
                     if(!Active(epoch))break;

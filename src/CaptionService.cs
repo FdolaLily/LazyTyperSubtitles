@@ -177,9 +177,11 @@ public sealed partial class CaptionService {
                     }
                     if(!Active(epoch))break;
                     if(!IsSpeech(english))continue;
+                    english=SpeechCleanup.English(english,true);
+                    if(english.Length==0)continue;
                     if(english==previous && last.ElapsedMilliseconds<3700)continue;
                     string chinese;
-                    try{chinese=translator.Translate(english);}
+                    try{chinese=SpeechCleanup.Chinese(translator.Translate(english));}
                     catch(Exception){ if(Active(epoch)) Status("本地翻译暂时不可用，正在重试…");continue;}
                     if(!Active(epoch))break;
                     if(String.IsNullOrWhiteSpace(chinese))continue;
