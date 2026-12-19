@@ -17,17 +17,24 @@ internal sealed partial class CaptionSettings : Form
     readonly Preferences values;
     readonly string[] sources,targets;
     readonly ComboBox source=new LanguagePicker(),target=new LanguagePicker();
-    readonly CheckBox automatic=new SettingCheck(),pin=new SettingCheck(),keep=new SettingCheck(),both=new SettingCheck();
+    readonly CheckBox automatic=new SettingCheck(),keep=new SettingCheck();
+    readonly CheckBox startAtLogin=new SettingCheck(),closeToTray=new SettingCheck(),autoSleep=new SettingCheck(),shareAsr=new SettingCheck();
+    readonly ToolTip tips=new ToolTip{InitialDelay=450,ReshowDelay=100,AutoPopDelay=8000};
+    readonly Control footer;
+    readonly Button save,cancel;
     readonly NumericUpDown seconds=new DurationPicker();
     readonly Label durationHint=new Label();
     readonly float scale;
     readonly Font normal,heading,small;
     const int Header=50;
-    readonly List<Control> subtitlesPage=new List<Control>(),appearancePage=new List<Control>();
+    readonly PageTab[] tabs={new PageTab{Text="字幕"},new PageTab{Text="外观"},new PageTab{Text="后台"}};
+    readonly List<Control>[] pages={new List<Control>(),new List<Control>(),new List<Control>()};
     List<Control> building;
-    readonly PageTab subtitlesTab=new PageTab(),appearanceTab=new PageTab();
+    int currentPage;
     internal Preferences Result { get {return values;} }
+    internal bool StartAtLogin { get {return startAtLogin.Checked;} }
     internal static string ModeLabel(string mode){return ModeNames[Math.Max(0,Array.IndexOf(Modes,mode))];}
+    internal static string SourceName(string id){return id=="zh"?"中文":CaptionLanguages.Name(id);}
 
     int U(int n){return (int)Math.Round(n*scale);}
     Font Face(float px,bool bold){return new Font("Microsoft YaHei UI",px*scale,
@@ -90,9 +97,9 @@ internal sealed partial class CaptionSettings : Form
             TextRenderer.DrawText(e.Graphics,box.Items[e.Index].ToString(),normal,rect,
                 highlighted?Mint:Ink,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
         };
-        foreach(string id in languages)box.Items.Add(id=="zh" && box==source?"中文":CaptionLanguages.Name(id));
+        foreach(string id in languages)box.Items.Add(box==source?SourceName(id):CaptionLanguages.Name(id));
         box.SelectedIndex=Math.Max(0,Array.IndexOf(languages,current));
-        Place(box,x,261,217,36);
+        Place(box,x,221,217,36);
     }
     void Check(CheckBox control,string title,bool value,int x,int y,int width)
     {
@@ -105,32 +112,54 @@ internal sealed partial class CaptionSettings : Form
         durationHint.Text=!automatic.Checked?"秒  ·  0.1 至 8 秒":
             values.Mode=="stream"?"流式约 0.2 秒":values.Mode=="balanced"?"平衡约 0.8 至 1.4 秒":"按整句长度调整";
     }
-    void SyncBilingual()
+    void Hint(Control control,string text)
     {
-        string to=targets[target.SelectedIndex];
-        both.Enabled=to!="original" && sources[source.SelectedIndex]!=to;
+        control.AccessibleDescription=text;
+        tips.SetToolTip(control,text);
+    }
+    void BuildBackground(bool? login)
+    {
+        Check(startAtLogin,"开机自启动到托盘",login==true,24,18,474);
+        startAtLogin.Enabled=login.HasValue;
+        Hint(startAtLogin,login.HasValue?"登录 Windows 后在托盘待命。点击“开始听写”才加载模型。":"无法读取当前账户的启动项。");
+        Check(closeToTray,"关闭时隐藏到托盘",values.CloseToTray,24,62,474);
+        Hint(closeToTray,"取消勾选后，点 × 直接退出。也可从托盘菜单选择“退出字幕”。");
+        Check(autoSleep,"后台自动休眠（60 秒）",values.AutoSleep,24,106,474);
+        Hint(autoSleep,"隐藏或暂停满 60 秒后停止采集，释放字幕程序的模型显存。");
+        Check(shareAsr,"优先共用 LazyTyper 听写模型",values.ShareAsr,24,150,474);
+        Hint(shareAsr,"同型号时共用听写，仅显示分段定稿。不可用时自动独立听写。\n翻译模型仍由字幕程序加载。");
     }
 
-    void Page(bool appearance)
+    void Page(int index)
     {
         SuspendLayout();
-        foreach(Control item in subtitlesPage)item.Visible=!appearance;
-        foreach(Control item in appearancePage)item.Visible=appearance;
-        subtitlesTab.SelectPage(!appearance);
-        appearanceTab.SelectPage(appearance);
+        currentPage=index;
+        for(int i=0;i<tabs.Length;i++){
+            foreach(Control item in pages[i])item.Visible=i==index;
+            tabs[i].SelectPage(i==index);
+        }
+        int bottom=Header+(index==2?196:index==0?370:420);
+        footer.Top=U(bottom);
+        save.Top=cancel.Top=U(bottom+15);
+        ClientSize=new Size(U(522),U(bottom+66));
+        if(Visible && Screen.FromControl(this).WorkingArea.IntersectsWith(Bounds)){
+            var area=Screen.FromControl(this).WorkingArea;
+            if(Bottom>area.Bottom)Top=Math.Max(area.Top,area.Bottom-Height);
+        }
         ResumeLayout(false);
     }
 
     protected override bool ProcessCmdKey(ref Message msg,Keys keyData)
     {
         if(keyData==(Keys.Control|Keys.Tab) || keyData==(Keys.Control|Keys.Shift|Keys.Tab)){
-            if(appearanceTab.Selected)subtitlesTab.PerformClick();else appearanceTab.PerformClick();
+            int step=(keyData&Keys.Shift)!=0?-1:1;
+            tabs[(currentPage+step+tabs.Length)%tabs.Length].PerformClick();
             return true;
         }
         return base.ProcessCmdKey(ref msg,keyData);
     }
 
-    internal CaptionSettings(Preferences initial,TranslationModel model,string asr,bool streaming,Rectangle screen,float dpi)
+    internal CaptionSettings(Preferences initial,TranslationModel model,string asr,bool streaming,Rectangle screen,float dpi,bool canShare=false,bool? login=false)
     {
         values=CaptionService.ForModels(initial,model,asr);
         sources=CaptionLanguages.Sources(asr);
@@ -146,66 +175,64 @@ internal sealed partial class CaptionSettings : Form
         Location=new Point(screen.Left+(screen.Width-Width)/2,screen.Top+(screen.Height-Height)/2);
         int dark=1;DwmSetWindowAttribute(Handle,20,ref dark,4);
         SuspendLayout();
-        subtitlesTab.Text="字幕";appearanceTab.Text="外观";
-        subtitlesTab.Font=appearanceTab.Font=heading;
-        Place(subtitlesTab,24,6,64,42);
-        Place(appearanceTab,96,6,64,42);
-        subtitlesTab.Click+=delegate{Page(false);subtitlesTab.Focus();};
-        appearanceTab.Click+=delegate{Page(true);appearanceTab.Focus();};
-        var engine=LabelAt((String.IsNullOrWhiteSpace(asr)?"LazyTyper":asr.ToUpperInvariant())+
-            "   /   "+(model==null?"仅原文":model.Name),170,15,328,true);
+        for(int i=0;i<tabs.Length;i++){
+            int index=i;
+            var tab=tabs[i];
+            tab.Font=heading;
+            Place(tab,24+72*i,6,64,42);
+            tab.Click+=delegate{Page(index);tab.Focus();};
+        }
+        var engine=LabelAt((String.IsNullOrWhiteSpace(asr)?"未检测到听写模型":asr.ToUpperInvariant())+
+            "   /   "+(model==null?"仅原文":model.Name),242,15,256,true);
         engine.TextAlign=ContentAlignment.MiddleRight;
         Place(new Panel{BackColor=Surface},24,48,474,1);
-        building=subtitlesPage;
+        building=pages[0];
         LabelAt("显示模式",24,15,118);
         var explanation=LabelAt("",24,84,476,true);
-        Choices(ModeNames,Modes,values.Mode,43,delegate(string id){
-            values.Mode=id;
-            explanation.Text=!streaming?"当前为分段听写，仅显示定稿。切回 R2T2 后按此模式显示。":
-                id=="stream"?"识别到新词就更新，后文可能修正前面的内容。":
-                id=="balanced"?"按短语更新，合并短时间内的修订。":"在停顿或分段结束后显示定稿，隐藏中间结果。";
+        Action explainMode=delegate{
+            explanation.Text=values.ShareAsr && canShare?"共用听写仅显示定稿，无流式预览。":
+                !streaming?"分段听写仅显示定稿。":
+                values.Mode=="stream"?"实时更新，可修订。":
+                values.Mode=="balanced"?"按短语更新。":"仅显示整句定稿。";
             Duration();
-        });
+        };
+        Choices(ModeNames,Modes,values.Mode,43,delegate(string id){values.Mode=id;explainMode();});
         LabelAt("口头语过滤",24,119,220);
-        var detail=LabelAt("",24,188,474,true);
-        Choices(new[]{"关闭","轻度","标准","强力"},Filters,values.Filter,147,delegate(string id){
-            values.Filter=id;
-            detail.Text=id=="off"?"保留识别原文中的口头语和重复。":id=="light"?"只去掉明显的犹豫声。":
-                id=="normal"?"去掉填充词、多余称呼和重复起句，保留有意义的短答。":
-                "进一步压缩重复和口头禅，可能丢失语气或细节。";
-        });
-        LabelAt("听写语言",24,231,210);
-        LabelAt("字幕语言",281,231,210);
-        Picker(source,"听写语言",sources,values.Source,24);
-        LabelAt("→",249,265,27,true).TextAlign=ContentAlignment.MiddleCenter;
+        Choices(new[]{"关闭","轻度","标准","强力"},Filters,values.Filter,147,delegate(string id){values.Filter=id;});
+        LabelAt("原声语言",24,193,210);
+        LabelAt("字幕语言",281,193,210);
+        Picker(source,"原声语言",sources,values.Source,24);
+        Hint(source,"自动识别会逐段判断原声语言，字幕语言保持不变。");
+        LabelAt("→",249,225,27,true).TextAlign=ContentAlignment.MiddleCenter;
         Picker(target,"字幕语言",targets,values.Target,281);
-        Place(new Panel{BackColor=Surface},24,313,474,1);
-        LabelAt("最短停留",24,332,92);
-        Check(automatic,"自动",values.HoldMs==0,135,330,80);
+        Place(new Panel{BackColor=Surface},24,263,474,1);
+        LabelAt("最短停留",24,282,92);
+        Check(automatic,"自动",values.HoldMs==0,135,280,80);
         seconds.AccessibleName="最短停留秒数";seconds.DecimalPlaces=1;seconds.Increment=.1M;
         seconds.Minimum=.1M;seconds.Maximum=8M;seconds.Value=values.HoldMs==0?1M:values.HoldMs/1000M;
         seconds.TextAlign=HorizontalAlignment.Center;seconds.BackColor=Surface;seconds.ForeColor=Ink;
         seconds.Font=normal;seconds.BorderStyle=BorderStyle.FixedSingle;
-        Place(seconds,230,332,85,28);
+        Place(seconds,230,282,85,28);
         durationHint.Font=small;durationHint.ForeColor=Muted;durationHint.TextAlign=ContentAlignment.MiddleLeft;
-        Place(durationHint,326,331,172,26);
+        Place(durationHint,326,281,172,26);
         automatic.CheckedChanged+=delegate{Duration();};Duration();
-        Check(pin,"字幕置顶",values.AlwaysOnTop,24,374,128);
-        Check(both,"双语显示",values.Bilingual,183,374,122);
-        Check(keep,"静音时保留末句",values.KeepLast,336,374,164);
-        source.SelectedIndexChanged+=delegate{SyncBilingual();};
-        target.SelectedIndexChanged+=delegate{SyncBilingual();};SyncBilingual();
-        building=appearancePage;
+        Check(keep,"静音时保留末句",values.KeepLast,24,324,474);
+        Hint(keep,"取消勾选后，静音时会在最短停留时间结束后清空末句。");
+        building=pages[1];
         BuildAppearance();
+        building=pages[2];
+        BuildBackground(login);
+        shareAsr.CheckedChanged+=delegate{values.ShareAsr=shareAsr.Checked;explainMode();};
         building=null;
-        Page(false);
-        Place(new Panel{BackColor=Surface},24,Header+420,474,1);
-        var save=ActionButton("保存",292,Header+435,100);save.BackColor=Mint;save.ForeColor=Dark;AcceptButton=save;
-        var cancel=ActionButton("取消",404,Header+435,94);cancel.DialogResult=DialogResult.Cancel;CancelButton=cancel;
+        footer=Place(new Panel{BackColor=Surface},24,0,474,1);
+        save=ActionButton("保存",292,0,100);save.BackColor=Mint;save.ForeColor=Dark;AcceptButton=save;
+        cancel=ActionButton("取消",404,0,94);cancel.DialogResult=DialogResult.Cancel;CancelButton=cancel;
+        Page(0);
         save.Click+=delegate{
             values.Source=sources[source.SelectedIndex];values.Target=targets[target.SelectedIndex];
             values.HoldMs=automatic.Checked?0:(int)(seconds.Value*1000);
-            values.AlwaysOnTop=pin.Checked;values.KeepLast=keep.Checked;values.Bilingual=both.Checked;
+            values.KeepLast=keep.Checked;
+            values.AutoSleep=autoSleep.Checked;values.CloseToTray=closeToTray.Checked;
             ReadAppearance();
             DialogResult=DialogResult.OK;
         };
@@ -214,6 +241,6 @@ internal sealed partial class CaptionSettings : Form
     protected override void Dispose(bool disposing)
     {
         base.Dispose(disposing);
-        if(disposing){normal.Dispose();heading.Dispose();small.Dispose();}
+        if(disposing){tips.Dispose();normal.Dispose();heading.Dispose();small.Dispose();}
     }
 }

@@ -48,9 +48,11 @@ sealed partial class Subtitles
     bool dragging;
     Size MinimumOverlay()
     {
-        int sourceHeight=(int)Math.Ceiling(sourceFont.GetHeight(96))+U(4);
-        int mainHeight=CanTranslate?(int)Math.Ceiling(translationFont.GetHeight(96))+U(4):sourceHeight;
-        return new Size(U(555),Math.Max(U(58),mainHeight+(Bilingual?sourceHeight+U(5):0)+U(14)));
+        int sourceHeight=(int)Math.Ceiling(sourceFont.GetHeight(96))+2;
+        int mainHeight=CanTranslate?(int)Math.Ceiling(translationFont.GetHeight(96))+2:sourceHeight;
+        int lines=mainHeight+(Bilingual?sourceHeight+U(4):0);
+        int minimum=Math.Max(lines,(int)Math.Ceiling(statusFont.GetHeight(96))+2);
+        return new Size(U(555),ToolbarHeight+minimum+U(8));
     }
     void PositionOverlay(bool reset)
     {
@@ -91,6 +93,10 @@ sealed partial class Subtitles
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
+        if(!toolbarVisible && Visible){
+            TrackToolbar(e.Location,StreamSegments.Now);
+            if(toolbarVisible)PaintOverlay();
+        }
         if(!dragging){Cursor=CursorFor(Hit(e.Location));return;}
         var pos=Cursor.Position;
         int dx=pos.X-mouseOrigin.X,dy=pos.Y-mouseOrigin.Y;

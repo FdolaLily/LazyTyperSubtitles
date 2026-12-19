@@ -54,6 +54,17 @@ internal static class ModelSourcesSmoke
             File.WriteAllText(Path.Combine(profile,"current_provider.txt"),"local");
             File.WriteAllText(Path.Combine(profile,"api_provider.txt"),"local");
             File.WriteAllText(Path.Combine(profile,"local_model.txt"),"r2t2-q8");
+            Check(ModelSources.MatchesLocalAsr("r2t2-q8",legacy,true) &&
+                !ModelSources.MatchesLocalAsr("r2t2-q4",legacy,true) &&
+                !ModelSources.MatchesLocalAsr("r2t2-q8",legacy,false) &&
+                !ModelSources.MatchesLocalAsr("r2t2-q8",null,true),
+                "Only a running local host with the same model can share recognition");
+            File.WriteAllText(Path.Combine(profile,"api_provider.txt"),"cloud");
+            Check(!ModelSources.MatchesLocalAsr("r2t2-q8",legacy,true),"Do not share when the API provider is remote");
+            File.WriteAllText(Path.Combine(profile,"api_provider.txt"),"local");
+            File.WriteAllText(Path.Combine(profile,"local_model.txt"),"../foreign");
+            Check(ModelSources.LazyAsrId(legacy)=="","Reject an invalid model ID");
+            File.WriteAllText(Path.Combine(profile,"local_model.txt"),"r2t2-q8");
             Check(ModelSources.Resolve("",adjacent,legacy,out id).Standalone && id=="r2t2-q4",
                 "Portable directory precedes the optional profile");
             Pair(manual,"Q4_K_M");

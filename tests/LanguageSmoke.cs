@@ -39,6 +39,37 @@ internal static class LanguageSmoke
             Check(!CaptionLanguages.Sources("funasr-nano-llm-gguf").Contains("ko"), "Wrong Nano checkpoint");
             Check(CaptionLanguages.Sources("sensevoice").Contains("yue"), "Cantonese missing");
             Check(CaptionLanguages.AsrName("ja") == "Japanese" && CaptionLanguages.AsrName("auto") == "", "ASR markers");
+            Check(CaptionLanguages.PhraseSource("auto","English","He takes the lead.")=="en" &&
+                CaptionLanguages.PhraseSource("auto","Spanish","No quiero salir.")=="es" &&
+                CaptionLanguages.PhraseSource("auto","Japanese","東京駅")=="ja" &&
+                CaptionLanguages.PhraseSource("auto","Chinese","電車はどこですか")=="ja" &&
+                CaptionLanguages.PhraseSource("auto","English","안녕하세요")=="ko","Use each utterance's language");
+            Check(CaptionLanguages.PhraseSource("en","Chinese","中文")=="en" &&
+                CaptionLanguages.PhraseSource("auto","Chinese","Let's go!")=="auto" &&
+                CaptionLanguages.PhraseSource("auto","English","你好")=="auto" &&
+                CaptionLanguages.PhraseSource("auto",null,"Bonjour")=="auto" &&
+                CaptionLanguages.PhraseSource("auto",null,"東京駅")=="auto","Manual hint and uncertain labels");
+            Check(CaptionLanguages.PhraseSource("auto","English","这是我们的行李。")=="zh" &&
+                CaptionLanguages.PhraseSource("auto","None","你们准备好了吗？")=="zh" &&
+                CaptionLanguages.PhraseSource("auto","Chinese","我想说 thank you.")=="auto",
+                "Recover Chinese from a conflicting tag without bypassing translation of mixed speech");
+            var automatic=new Preferences {Source="auto",Target="zh"};
+            Check(CaptionService.Translate(null,"請開門",automatic,"zh")=="请开门" &&
+                automatic.Source=="auto" && automatic.Target=="zh","Automatic same-language script conversion");
+            automatic.Target="zh-Hant";
+            Check(CaptionService.Translate(null,"请开门",automatic,"zh")=="請開門","Automatic Traditional Chinese");
+            automatic.Target="es";
+            Check(CaptionService.Translate(null,"No quiero salir.",automatic,"es")=="No quiero salir.",
+                "Never retranslate a recognized target-language utterance");
+            var service=new CaptionService(null,null,null);
+            var before=new Preferences();
+            service.Configure(before);
+            var shared=before.Copy();shared.ShareAsr=true;
+            service.Configure(shared);
+            Check(!service.Current(0) && service.Current(1),"Sharing switch discards old recognition callbacks");
+            service.Configure(before);
+            Check(!service.Current(1) && service.Current(2),"Returning to independent recognition resets the session");
+            service.Stop();
             Check(CaptionLanguages.Targets(null).SequenceEqual(new[] { "original" }), "Missing model");
             foreach (string name in new[] { "Qwen2.5-3B", "Qwen3-8B", "Qwen3.5-4B" })
             {
@@ -51,6 +82,25 @@ internal static class LanguageSmoke
             }
             Check(new[] { "off", "light", "normal", "strong" }.Select(f => LocalQwen.TranslationPrompt("en","zh",f)).Distinct().Count()==4,
                 "Expected four different filter instructions");
+            const string race = "Box, box! Norris is P2 on lap 17.";
+            foreach (string source in new[] { "en", "auto" })
+            foreach (string target in new[] { "zh", "zh-Hant" })
+            {
+                string prompt = LocalQwen.TranslationPrompt(source, target, "normal", race);
+                Check(prompt.Contains("进站") && prompt.Contains("名次") && prompt.Contains("时间差"), "Missing racing hints");
+                Check(!prompt.Contains("杆位") && !prompt.Contains(race), "Unrelated terms or transcript in system prompt");
+                string plain = LocalQwen.TranslationPrompt(source, target, "normal", "Press F1 to open the box.");
+                Check(!plain.Contains("赛车") && !plain.Contains("游戏主播"), "Incorrect topic after racing clip");
+                Check(plain == LocalQwen.TranslationPrompt(source, target, "normal", "The box is on my lap."), "Ambiguous lap");
+                Check(prompt == LocalQwen.TranslationPrompt(source, target, "normal", race), "Prompt changed after replay");
+            }
+            Check(LocalQwen.TranslationPrompt("en", "zh", "normal", "He pits for the undercut on lap 20.").Contains("提前进站"),
+                "Missing strategy hint");
+            Check(!LocalQwen.TranslationPrompt("en", "ja", "normal", race).Contains("赛车"), "Chinese hints leaked to Japanese");
+            string racing=LocalQwen.TranslationPrompt("en","zh","normal","Leclerc is trying to break the tow.");
+            Check(racing.Contains("后车") && racing.Contains("尾流"),"Describe the effect on the following car");
+            Check(!LocalQwen.TranslationPrompt("en","zh","normal","Please call a tow truck.").Contains("尾流"),
+                "Do not use racing jargon for an ordinary tow");
             var pcm = new short[160];
             Check(!LazySpeech.TranscriptionArguments(pcm,"auto").ContainsKey("language"), "MCP auto must omit language");
             Check((string)LazySpeech.TranscriptionArguments(pcm,"ja")["language"] == "ja", "MCP explicit language");

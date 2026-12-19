@@ -13,9 +13,11 @@ sealed partial class Subtitles
     readonly NotifyIcon tray=new NotifyIcon();
     readonly ContextMenuStrip shortcuts=new ContextMenuStrip();
     readonly ToolStripMenuItem showItem=new ToolStripMenuItem(),pinItem=new ToolStripMenuItem("字幕置顶"),
-        playItem=new ToolStripMenuItem(),modeItem=new ToolStripMenuItem("显示模式");
+        playItem=new ToolStripMenuItem("开始听写"),pauseItem=new ToolStripMenuItem("暂停听写"),
+        modeItem=new ToolStripMenuItem("显示模式"),sourceItem=new ToolStripMenuItem("原声语言");
     CaptionSettings editor;
     Icon trayIcon;
+    Point? trayAnchor;
 
     static Icon CreateTrayIcon()
     {
@@ -34,21 +36,64 @@ sealed partial class Subtitles
         }
     }
 
+    void StyleMenu(ToolStripDropDownMenu menu)
+    {
+        menu.BackColor=Color.FromArgb(26,31,39);menu.ForeColor=Color.White;
+        menu.Font=menu==shortcuts?F(13,false):shortcuts.Font;
+        menu.ShowImageMargin=false;menu.ShowCheckMargin=true;
+        menu.Renderer=menu==shortcuts?new ModelMenuRenderer():shortcuts.Renderer;
+        menu.ItemAdded+=delegate(object sender,ToolStripItemEventArgs e){
+            if(e.Item is ToolStripMenuItem)e.Item.Padding=new Padding(U(9),U(6),U(9),U(6));
+        };
+    }
+    ToolStripDropDownMenu Submenu(ToolStripMenuItem parent)
+    {
+        shortcuts.Items.Add(parent);
+        var menu=(ToolStripDropDownMenu)parent.DropDown;
+        StyleMenu(menu);
+        return menu;
+    }
+    void SourceMenu(string asr,Action<Preferences> apply)
+    {
+        var items=sourceItem.DropDownItems;
+        for(int i=items.Count-1;i>=0;i--)items[i].Dispose();
+        string[] languages=CaptionLanguages.Sources(asr);
+        string selected=Array.IndexOf(languages,preferences.Source)>=0?preferences.Source:"auto";
+        foreach(string id in languages){
+            var item=new ToolStripMenuItem(CaptionSettings.SourceName(id)){Checked=id==selected};
+            item.Click+=delegate{var p=preferences.Copy();p.Source=id;apply(p);};
+            items.Add(item);
+        }
+    }
+    void RefreshMenuItems(string asr)
+    {
+        SourceMenu(asr,ApplySettings);
+        pinItem.Checked=preferences.AlwaysOnTop;
+        foreach(ToolStripMenuItem item in modeItem.DropDownItems)item.Checked=(string)item.Tag==preferences.Mode;
+    }
+    static Point TrayMenuOrigin(Point anchor,Size size,Rectangle work,int gap)
+    {
+        int x=anchor.X-size.Width,y=anchor.Y-size.Height-gap;
+        if(x<work.Left)x=anchor.X;
+        if(y<work.Top)y=anchor.Y+gap;
+        return new Point(Math.Max(work.Left,Math.Min(x,work.Right-size.Width)),
+            Math.Max(work.Top,Math.Min(y,work.Bottom-size.Height)));
+    }
     void SetupTray()
     {
-        shortcuts.BackColor=Color.FromArgb(26,31,39);shortcuts.ForeColor=Color.White;
-        shortcuts.Font=F(13,false);
-        shortcuts.ShowImageMargin=false;shortcuts.ShowCheckMargin=true;
-        shortcuts.Renderer=new ModelMenuRenderer();
+        StyleMenu(shortcuts);
         shortcuts.Items.Add(showItem);
         showItem.Click+=delegate{if(Visible)Hide();else RestoreOverlay();};
-        shortcuts.Items.Add("字幕设置…",null,delegate{EditSettings();});
-        shortcuts.Items.Add("下载或导入模型…",null,delegate{RestoreOverlay();SetupModels();});
+        shortcuts.Items.Add(playItem);
+        playItem.Click+=delegate{RestoreOverlay();SetPaused(false);};
+        shortcuts.Items.Add(pauseItem);
+        pauseItem.Click+=delegate{SetPaused(true);};
+        shortcuts.Items.Add(new ToolStripSeparator());
+        shortcuts.Items.Add("字幕设置",null,delegate{EditSettings();});
+        shortcuts.Items.Add("下载或导入模型",null,delegate{RestoreOverlay();SetupModels();});
         shortcuts.Items.Add("重置浮窗位置和大小",null,delegate{RestoreOverlay();PositionOverlay(true);});
-        shortcuts.Items.Add(modeItem);
-        var modes=(ToolStripDropDownMenu)modeItem.DropDown;
-        modes.BackColor=shortcuts.BackColor;modes.ForeColor=Color.White;
-        modes.Renderer=shortcuts.Renderer;modes.ShowCheckMargin=true;modes.ShowImageMargin=false;
+        Submenu(sourceItem);
+        var modes=Submenu(modeItem);
         for(int i=0;i<CaptionSettings.Modes.Length;i++){
             string id=CaptionSettings.Modes[i];
             var item=new ToolStripMenuItem(CaptionSettings.ModeNames[i]){Tag=id};
@@ -56,19 +101,27 @@ sealed partial class Subtitles
             modes.Items.Add(item);
         }
         shortcuts.Items.Add(pinItem);
-        pinItem.Click+=delegate{var p=preferences.Copy();p.AlwaysOnTop=!p.AlwaysOnTop;ApplySettings(p);};
-        shortcuts.Items.Add(playItem);
-        playItem.Click+=delegate{Toggle();};
+        pinItem.Click+=delegate{TogglePin();};
         shortcuts.Items.Add(new ToolStripSeparator());
         shortcuts.Items.Add("退出字幕",null,delegate{Close();});
-        foreach(ToolStripItem item in shortcuts.Items)
-            if(item is ToolStripMenuItem)item.Padding=new Padding(U(6),U(4),U(10),U(4));
+        tray.MouseDown+=delegate(object sender,MouseEventArgs e){
+            if(e.Button==MouseButtons.Right)trayAnchor=Cursor.Position;
+        };
         shortcuts.Opening+=delegate(object o,System.ComponentModel.CancelEventArgs e){
-            if(editor!=null || setup!=null){e.Cancel=true;if(editor!=null)editor.Activate();else setup.Activate();return;}
-            showItem.Text=Visible?"隐藏字幕":"显示字幕";
-            playItem.Text=paused?"继续听写":"暂停听写";
-            pinItem.Checked=preferences.AlwaysOnTop;
-            foreach(ToolStripMenuItem item in modes.Items)item.Checked=(string)item.Tag==preferences.Mode;
+            if(editor!=null || setup!=null){trayAnchor=null;e.Cancel=true;if(editor!=null)editor.Activate();else setup.Activate();return;}
+            if(shortcuts.SourceControl!=null)trayAnchor=null;
+            else if(!trayAnchor.HasValue)trayAnchor=Cursor.Position;
+            SyncSleep(service.Sleeping);
+            RefreshMenuItems(CaptionLanguages.CurrentAsrId());
+        };
+        // NotifyIcon chooses a location before the popup HWND has the target
+        // monitor's scale. Position it after native layout, before returning
+        // to the message loop. Keep the overlay's own context menu untouched.
+        shortcuts.Opened+=delegate{
+            if(!trayAnchor.HasValue)return;
+            Point anchor=trayAnchor.Value;
+            trayAnchor=null;
+            shortcuts.Location=TrayMenuOrigin(anchor,shortcuts.Size,Screen.FromPoint(anchor).WorkingArea,U(4));
         };
         ContextMenuStrip=shortcuts;
         trayIcon=CreateTrayIcon();
@@ -81,7 +134,12 @@ sealed partial class Subtitles
     void RefreshTray()
     {
         string name=CaptionSettings.ModeLabel(preferences.Mode);
-        tray.Text="LazyTyper 字幕 · "+name+(paused?" · 已暂停":"");
+        tray.Text="LazyTyper 字幕 · "+name+(paused?" · 已暂停":"")+(sleeping?" · 已休眠":"");
+        showItem.Text=Visible?"隐藏字幕":"显示字幕";
+        playItem.Enabled=paused || !Visible;
+        pauseItem.Enabled=!paused && !sleeping;
+        quit.AccessibleName=preferences.CloseToTray?"隐藏到托盘":"退出程序";
+        help.SetToolTip(quit,quit.AccessibleName);
         settings.AccessibleName="字幕设置 · "+name;
         help.SetToolTip(settings,"字幕设置 · "+name+"模式");
     }
@@ -102,12 +160,21 @@ sealed partial class Subtitles
     {
         if(editor!=null){editor.Activate();return;}
         RestoreOverlay();
-        string id=CaptionLanguages.CurrentAsrId();
-        bool live=id.StartsWith("r2t2-",StringComparison.Ordinal) && mode!="LazyTyper 分段听写";
-        using(var dialog=new CaptionSettings(preferences,choice,id,live,Screen.FromControl(this).WorkingArea,scale))
+        string asr=CaptionLanguages.CurrentAsrId();
+        bool live=asr.StartsWith("r2t2-",StringComparison.Ordinal) && mode!="LazyTyper 分段听写";
+        bool? login=LoginStartup.Enabled();
+        using(var dialog=new CaptionSettings(preferences,choice,asr,live,Screen.FromControl(this).WorkingArea,scale,
+            CaptionService.CanShare(asr),login))
         {
             editor=dialog;
             try{
+                dialog.FormClosing+=delegate(object sender,FormClosingEventArgs e){
+                    if(dialog.DialogResult!=DialogResult.OK || !login.HasValue || login==dialog.StartAtLogin)return;
+                    if(LoginStartup.SetEnabled(dialog.StartAtLogin))return;
+                    e.Cancel=true;
+                    MessageBox.Show(dialog,"无法更新当前账户的启动项。请检查写入权限，或还原此选项后保存。",
+                        "开机自启动",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                };
                 if(dialog.ShowDialog(this)==DialogResult.OK){
                     dialog.Result.ModelPath=preferences.ModelPath;
                     dialog.Result.AsrPath=preferences.AsrPath;
@@ -120,14 +187,20 @@ sealed partial class Subtitles
     }
     void ApplySettings(Preferences value)
     {
+        ConfigureSettings(value);
+        Save();
+    }
+    void ConfigureSettings(Preferences value)
+    {
         bool restart=value.Mode!=preferences.Mode || value.Filter!=preferences.Filter ||
-            value.Source!=preferences.Source || value.Target!=preferences.Target;
+            value.Source!=preferences.Source || value.Target!=preferences.Target || value.ShareAsr!=preferences.ShareAsr;
         preferences=value;
         StyleFonts();
-        if(restart){captions.Reset();pendingPaint=null;}
+        if(restart){captions.Reset();pendingPaint=null;shown=original="";speaking=false;}
         captions.Configure(value.Mode,value.HoldMs);
         service.Configure(value);
         TopMost=value.AlwaysOnTop;
-        RefreshTray();LayoutLines();Save();
+        if(paused)shown=PauseStatus();
+        RefreshTray();LayoutLines();
     }
 }

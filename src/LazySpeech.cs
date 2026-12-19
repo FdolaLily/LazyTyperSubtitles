@@ -17,12 +17,15 @@ public sealed class LazySpeech : IDisposable
     Process server;
     int id;
     bool disposed;
+    readonly string expectedModel;
+    const string McpName = "lazytyper-mcp.exe";
 
     public LazySpeech() { }
+    internal LazySpeech(string expected) { expectedModel=expected; }
 
-    internal static string FindMcp()
+    internal static string RunningMcp()
     {
-        const string name = "lazytyper-mcp.exe";
+        string found=null;
         using (var self = Process.GetCurrentProcess())
         foreach (var app in Process.GetProcessesByName("LazyTyper"))
         using (app)
@@ -30,12 +33,21 @@ public sealed class LazySpeech : IDisposable
             try
             {
                 if (app.SessionId != self.SessionId) continue;
-                string path = Path.Combine(Path.GetDirectoryName(app.MainModule.FileName), name);
-                if (File.Exists(path)) return path;
+                var module=app.MainModule;
+                if(module==null)continue;
+                string path = Path.Combine(Path.GetDirectoryName(module.FileName), McpName);
+                if (File.Exists(path)) found=path;
             }
             catch (System.ComponentModel.Win32Exception) { } // A protected process may hide its path.
             catch (InvalidOperationException) { } // The desktop app may have exited.
         }
+        return found;
+    }
+
+    internal static string FindMcp()
+    {
+        string live=RunningMcp();
+        if (live!=null) return live;
         // The installer records a quoted directory, including custom installation drives.
         const string key = @"\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\LazyTyper";
         foreach (string hive in new[] { "HKEY_LOCAL_MACHINE", "HKEY_CURRENT_USER" })
@@ -44,14 +56,19 @@ public sealed class LazySpeech : IDisposable
             if (String.IsNullOrWhiteSpace(dir)) continue;
             dir = dir.Trim().Trim('"');
             if (!Path.IsPathRooted(dir)) continue;
-            string path = Path.Combine(dir, name);
+            string path = Path.Combine(dir, McpName);
             if (File.Exists(path)) return path;
         }
         throw new FileNotFoundException("Cannot find lazytyper-mcp.exe. Start the installed LazyTyper desktop app.");
     }
 
-    static void RequireLocal()
+    void RequireLocal()
     {
+        if(expectedModel!=null){
+            if(expectedModel!=ModelSources.LazyAsrId(TranslationModel.Folder))
+                throw new InvalidOperationException("LazyTyper's local model changed. No audio sent.");
+            return;
+        }
         foreach (string file in new[] { "current_provider.txt", "api_provider.txt" })
         {
             string value;

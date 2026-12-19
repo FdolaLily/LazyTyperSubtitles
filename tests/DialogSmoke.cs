@@ -4,28 +4,122 @@ using System.IO;
 using System.Linq;
 using System.Windows.Forms;
 
-// Check startup wiring without showing another subtitle window or starting
-// audio capture. The dialog tests below save only to a temporary directory.
+// Exercise the real controls off screen, with audio startup and settings
+// writes disconnected. The dialog tests save only to a temporary directory.
 sealed partial class Subtitles
 {
-    internal static void CheckTray()
+    internal static void CheckLoginTray()
     {
-        using(var overlay=new Subtitles()){
+        foreach(bool play in new[]{false,true})using(var app=new Subtitles(new Preferences{AutoSleep=false})){
+            int starts=0,shown=0;
+            app.Location=new Point(-15000,-15000);
+            app.pendingStart=delegate{starts++;};
+            app.Shown+=delegate{shown++;app.StartWhenReady();};
+            app.WaitInTray();
+            Application.DoEvents();
+            if(starts!=0 || shown!=0 || app.Visible || !app.tray.Visible || !app.paused ||
+                !app.anim.Enabled || !app.playItem.Enabled || app.pauseItem.Enabled)
+                throw new InvalidOperationException("Login must remain hidden and idle even without auto sleep");
+            if(play){
+                app.RestoreOverlay();
+                Application.DoEvents();
+                if(starts!=0 || !app.paused || app.anim.Interval!=50)
+                    throw new InvalidOperationException("Restored overlay should respond to hover without starting recognition");
+                app.Hide();
+                app.playItem.PerformClick();
+                app.pauseItem.PerformClick();
+                app.playItem.PerformClick();
+                Application.DoEvents();
+                if(starts!=1 || app.paused || !app.Visible || app.anim.Interval!=50)
+                    throw new InvalidOperationException("Start must start one worker and restore the overlay");
+            }
+            app.shortcuts.Items.OfType<ToolStripMenuItem>().Single(i=>i.Text=="退出字幕").PerformClick();
+            if(!app.IsDisposed || (!play && starts!=0))
+                throw new InvalidOperationException("Failed to exit from login tray");
+        }
+        Console.WriteLine("OK  Silent login, no model startup on restore, start once, exit before first show");
+    }
+    internal static void CheckTray(TranslationModel model)
+    {
+        foreach(bool closeToTray in new[]{false,true})using(var overlay=new Subtitles(new Preferences{CloseToTray=closeToTray,ShareAsr=false})){
             try{
+                overlay.Location=new Point(-15000,-15000);
+                overlay.Show();
                 if(overlay.ShowInTaskbar || !overlay.tray.Visible || overlay.tray.Icon==null ||
                    overlay.TopMost!=overlay.preferences.AlwaysOnTop ||
                    overlay.tray.ContextMenuStrip!=overlay.shortcuts || overlay.modeItem.DropDownItems.Count!=3)
                     throw new InvalidOperationException("Tray or startup flag mismatch");
                 if(overlay.ControlsMissing())throw new InvalidOperationException("Missing menu action.");
-                Console.WriteLine("OK  Tray icon, mode submenu, commands, pin and taskbar flags");
+                overlay.CheckSourceMenu();
+                if(overlay.playItem.Enabled || !overlay.pauseItem.Enabled)
+                    throw new InvalidOperationException("Unexpected initial start or pause command");
+                overlay.pauseItem.PerformClick();
+                if(!overlay.paused || !overlay.pause.Active || !overlay.playItem.Enabled || overlay.pauseItem.Enabled)
+                    throw new InvalidOperationException("Tray pause did not update the overlay");
+                overlay.Choose(model);
+                if(!overlay.shown.Contains("开始听写") || overlay.preferences.ModelPath!=null)
+                    throw new InvalidOperationException("Paused model switch should wait for start and validation");
+                overlay.playItem.PerformClick();
+                if(overlay.paused || overlay.pause.Active || overlay.playItem.Enabled || !overlay.pauseItem.Enabled)
+                    throw new InvalidOperationException("Tray start did not resume the overlay");
+                overlay.SetToolbarVisible(true);
+                overlay.quit.PerformClick();
+                if(closeToTray){
+                    if(overlay.IsDisposed || overlay.Visible || overlay.toolbarVisible || !overlay.playItem.Enabled || !overlay.tray.Visible)
+                        throw new InvalidOperationException("Close to tray did not keep start available");
+                    overlay.shown="旧字幕";overlay.pendingPaint=new SpeechStep();
+                    overlay.SyncSleep(true);
+                    if(overlay.shown!="" || overlay.pendingPaint!=null || !overlay.tray.Text.Contains("已休眠") ||
+                        !overlay.playItem.Enabled || overlay.pauseItem.Enabled)
+                        throw new InvalidOperationException("Sleeping did not clear pending captions or update tray");
+                    overlay.playItem.PerformClick();
+                    if(!overlay.Visible || overlay.paused)throw new InvalidOperationException("Start did not restore the overlay");
+                    overlay.SetToolbarVisible(true);
+                    overlay.pause.PerformClick();
+                    overlay.quit.PerformClick();
+                    overlay.showItem.PerformClick();
+                    if(!overlay.Visible || !overlay.paused)throw new InvalidOperationException("Showing resumed a manual pause");
+                    overlay.SetToolbarVisible(true);
+                    overlay.quit.PerformClick();
+                    overlay.shortcuts.Items.OfType<ToolStripMenuItem>().Single(i=>i.Text=="退出字幕").PerformClick();
+                }
+                if(!overlay.IsDisposed)throw new InvalidOperationException("Exit did not close the overlay");
+                Console.WriteLine("OK  Tray controls, explicit exit and close to tray = "+closeToTray);
             }finally{
-                overlay.DisposeTray();overlay.help.Dispose();overlay.anim.Dispose();
+                if(!overlay.IsDisposed){overlay.DisposeTray();overlay.help.Dispose();overlay.anim.Dispose();}
             }
         }
+    }
+    void CheckSourceMenu()
+    {
+        SourceMenu("r2t2-q8",ConfigureSettings);
+        var rows=sourceItem.DropDownItems.OfType<ToolStripMenuItem>();
+        string target=preferences.Target;
+        if(!rows.Single(i=>i.Text=="自动识别").Checked || rows.Any(i=>i.Text=="粤语"))
+            throw new InvalidOperationException("Unexpected default source menu");
+        rows.Single(i=>i.Text=="日语").PerformClick();
+        if(preferences.Source!="ja" || preferences.Target!=target)
+            throw new InvalidOperationException("Manual source command changed the target");
+        shown="旧译文";original="旧原文";speaking=true;pendingPaint=new SpeechStep();
+        captions.Offer(shown,original,new SpeechStep{Final=true});
+        var p=preferences.Copy();p.ShareAsr=true;
+        ConfigureSettings(p);
+        if(shown!="" || original!="" || speaking || pendingPaint!=null || captions.Take(StreamSegments.Now)!=null)
+            throw new InvalidOperationException("Stale caption after switching ASR provider");
+        SourceMenu("r2t2-q8",ConfigureSettings);
+        rows=sourceItem.DropDownItems.OfType<ToolStripMenuItem>();
+        if(!rows.Single(i=>i.Text=="日语").Checked || rows.Any(i=>i.Text=="粤语"))
+            throw new InvalidOperationException("Sharing should retain the local source language list");
+        rows.Single(i=>i.Text=="自动识别").PerformClick();
+        if(preferences.Source!="auto" || preferences.Target!=target || !preferences.ShareAsr)
+            throw new InvalidOperationException("Automatic source command changed the target or ASR provider");
+        Console.WriteLine("OK  Source menu preserves the target and clears stale captions");
     }
     bool ControlsMissing()
     {
         return !shortcuts.Items.Contains(showItem) || !shortcuts.Items.Contains(playItem) ||
+            !shortcuts.Items.Contains(pauseItem) || playItem.Text!="开始听写" || pauseItem.Text!="暂停听写" ||
+            !shortcuts.Items.Contains(sourceItem) || sourceItem.Text!="原声语言" ||
             !shortcuts.Items.Contains(pinItem) || !Controls.Contains(settings);
     }
 }
@@ -40,9 +134,9 @@ internal static class DialogSmoke
     {
         return root.Controls.OfType<T>().Single(c=>c.Text==name || c.AccessibleName==name);
     }
-    static CaptionSettings Open(Preferences p,TranslationModel model)
+    static CaptionSettings Open(Preferences p,TranslationModel model,bool canShare=false,bool? login=false)
     {
-        var dialog=new CaptionSettings(p,model,"r2t2-q8",true,new Rectangle(0,0,1920,1080),1.1f);
+        var dialog=new CaptionSettings(p,model,"r2t2-q8",true,new Rectangle(0,0,1920,1080),1.1f,canShare,login);
         dialog.Location=new Point(-15000,-15000);
         dialog.Opacity=0;
         dialog.Show();
@@ -99,16 +193,18 @@ internal static class DialogSmoke
         var sourceColor=Find<Button>(dialog,"原文颜色");
         var translationColor=Find<Button>(dialog,"译文颜色");
         var percent=Find<NumericUpDown>(dialog,"背景透明度百分比");
+        var autoHide=Find<CheckBox>(dialog,"鼠标移出时隐藏背景");
         var preview=Find<Control>(dialog,"双语效果预览");
         var reset=Find<Button>(dialog,"恢复默认外观");
         Expect(!preview.Visible && !reset.Visible && !translated.Visible,"Starts on the subtitles page");
         settings.PerformClick();
-        Expect(preview.Visible && reset.Visible && !Find<ComboBox>(dialog,"听写语言").Visible &&
+        Expect(preview.Visible && reset.Visible && !Find<ComboBox>(dialog,"原声语言").Visible &&
             Find<Button>(dialog,"保存").Visible && Find<Button>(dialog,"取消").Visible,"Appearance page and shared footer");
         Expect(original.Minimum==10 && original.Maximum==64 && translated.Minimum==10 &&
             translated.Maximum==64 && percent.Minimum==0 && percent.Maximum==100,"Appearance ranges");
         Expect(original.Value==15 && translated.Value==25 && sourceColor.Text=="#B5C1D0" &&
-            translationColor.Text=="#FFFFFF" && percent.Value==4,"Appearance defaults");
+            translationColor.Text=="#FFFFFF" && percent.Value==4 && autoHide.Checked &&
+            autoHide.Visible && autoHide.Top>=percent.Bottom && autoHide.Bottom<reset.Top,"Appearance defaults");
         CheckArrowSurface(original);CheckArrowSurface(translated);CheckArrowSurface(percent);
         if(args.Length>=3)SavePreview(dialog,args[2]);
         // Exercise the same color-change events as OK in the system picker,
@@ -116,6 +212,19 @@ internal static class DialogSmoke
         original.Value=20;translated.Value=32;
         sourceColor.Text="#39FF62";translationColor.Text="#FF51EA";
         percent.Value=0;
+        using(var hidden=Sample(preview)){
+            int uncovered=hidden.GetPixel(3,hidden.Height/2).ToArgb();
+            percent.Focus();
+            using(var editing=Sample(preview))
+                Expect(editing.GetPixel(3,editing.Height/2).ToArgb()!=uncovered,
+                    "Adjusting transparency previews the panel even with auto-hide enabled");
+            autoHide.Focus();
+            using(var idle=Sample(preview))
+                Expect(idle.GetPixel(3,idle.Height/2).ToArgb()==uncovered,
+                    "Auto-hide preview returns to captions only");
+        }
+        autoHide.Checked=false;
+        Expect(!dialog.Result.AutoHideBackground && percent.Value==0,"Background toggle keeps slider value");
         using(var opaque=Sample(preview)){
             var dark=opaque.GetPixel(3,opaque.Height/2);
             Expect(dark.R==16 && dark.G==19 && dark.B==24,"Zero transparency paints opaque backdrop");
@@ -133,26 +242,80 @@ internal static class DialogSmoke
                 HasColor(large,ColorTranslator.FromHtml(translationColor.Text)),"Maximum sizes keep both preview lines");
         reset.PerformClick();
         Expect(original.Value==15 && translated.Value==25 && sourceColor.Text=="#B5C1D0" &&
-            translationColor.Text=="#FFFFFF" && percent.Value==4 && dialog.Result.Mode=="sentence" &&
+            translationColor.Text=="#FFFFFF" && percent.Value==4 && autoHide.Checked && dialog.Result.Mode=="sentence" &&
             dialog.Result.Filter=="strong","Reset affects appearance only");
         original.Value=18;translated.Value=31;percent.Value=60;
+        autoHide.Checked=false;
         sourceColor.Text="#CAEAFE";translationColor.Text="#FFE485";
         main.PerformClick();
-        Expect(!preview.Visible && Find<ComboBox>(dialog,"听写语言").Text=="日语" &&
+        Expect(!preview.Visible && Find<ComboBox>(dialog,"原声语言").Text=="日语" &&
             Find<NumericUpDown>(dialog,"最短停留秒数").Value==2.4M,"Page changes preserve subtitle edits");
         settings.PerformClick();
-        Expect(original.Value==18 && translated.Value==31 && percent.Value==60,"Page changes preserve appearance edits");
+        Expect(original.Value==18 && translated.Value==31 && percent.Value==60 && !autoHide.Checked,
+            "Page changes preserve appearance edits");
+    }
+    static void CheckSharing(TranslationModel model)
+    {
+        var prefs=new Preferences{Source="ja",Target="ko",ShareAsr=false};
+        using(var d=Open(prefs,model,true)){
+            var input=Find<ComboBox>(d,"原声语言");
+            var share=Find<CheckBox>(d,"优先共用 LazyTyper 听写模型");
+            Expect(!share.Checked && !input.Items.Contains("粤语"),"Local language list before sharing");
+            Find<Button>(d,"后台").PerformClick();
+            share.Checked=true;
+            Find<Button>(d,"字幕").PerformClick();
+            Expect(!input.Items.Contains("粤语") && input.Text=="日语" &&
+                d.Controls.OfType<Label>().Any(l=>l.Visible && l.Text.Contains("无流式预览")),
+                "Matching ASR shares recognition and retains the language list");
+            Find<Button>(d,"后台").PerformClick();
+            share.Checked=false;
+            Find<Button>(d,"字幕").PerformClick();
+            Expect(input.Text=="日语" &&
+                d.Controls.OfType<Label>().Any(l=>l.Visible && l.Text.Contains("按短语更新")),
+                "Switching back restores R2T2 capabilities");
+            Find<Button>(d,"后台").PerformClick();
+            share.Checked=true;
+            Find<Button>(d,"取消").PerformClick();
+            Expect(!prefs.ShareAsr && prefs.Source=="ja","Cancel keeps ASR provider and source");
+        }
+        using(var d=Open(prefs,model)){
+            Find<Button>(d,"后台").PerformClick();
+            Find<CheckBox>(d,"优先共用 LazyTyper 听写模型").Checked=true;
+            Find<Button>(d,"字幕").PerformClick();
+            Expect(Find<ComboBox>(d,"原声语言").Enabled &&
+                d.Controls.OfType<Label>().Any(l=>l.Visible && l.Text.Contains("按短语更新")),
+                "Unavailable shared ASR keeps independent streaming");
+            Find<Button>(d,"保存").PerformClick();
+            Expect(d.Result.ShareAsr && d.Result.Source=="ja" && d.Result.Target=="ko",
+                "Missing shared model preserves both language preferences");
+            Expect(d.Result.AlwaysOnTop && d.Result.Bilingual,"Sharing keeps enabled overlay options");
+        }
     }
     static void MainCore(string[] args)
     {
-        Subtitles.CheckTray();
         string dir=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         string path=Path.Combine(dir,"qwen3.5-4b-test.gguf"),cfg=Path.Combine(dir,"prefs.json");
         try{
             File.WriteAllText(path,"GGUF"+new string(' ',1024));
             var model=TranslationModel.FromFile(path);
-            var prefs=new Preferences();
+            Subtitles.CheckLoginTray();
+            Subtitles.CheckTray(model);
+            CheckSharing(model);
+            using(var d=Open(new Preferences{ShareAsr=true},model,true,true)){
+                Find<Button>(d,"后台").PerformClick();
+                var login=Find<CheckBox>(d,"开机自启动到托盘");
+                Expect(login.Checked && login.Enabled && d.StartAtLogin,"Existing login registration");
+                if(args.Length>=5)SavePreview(d,args[4]);
+                login.Checked=false;
+                Find<Button>(d,"取消").PerformClick();
+                Expect(d.DialogResult==DialogResult.Cancel,"Cancel login changes");
+            }
+            using(var d=Open(new Preferences(),model,false,null)){
+                Find<Button>(d,"后台").PerformClick();
+                Expect(!Find<CheckBox>(d,"开机自启动到托盘").Enabled,"Unavailable startup entry is read only");
+            }
+            var prefs=new Preferences{ShareAsr=false,AlwaysOnTop=false,Bilingual=false};
             var safe=CaptionService.ForModels(new Preferences{Source="da",Target="xx"},model,"r2t2-q8");
             Expect(safe.Source=="auto" && safe.Target=="zh","Unavailable language fallback");
             Expect(CaptionService.IsSpeech("ひらがな") && CaptionService.IsSpeech("你好") &&
@@ -164,26 +327,31 @@ internal static class DialogSmoke
                 var cancel=Find<Button>(d,"取消");
                 Expect(save.Right<=cancel.Left,"Save is left of Cancel without overlap");
                 Expect(d.AcceptButton==save && d.CancelButton==cancel,"Enter saves and Escape cancels");
-                var input=Find<ComboBox>(d,"听写语言");
+                var input=Find<ComboBox>(d,"原声语言");
                 var output=Find<ComboBox>(d,"字幕语言");
-                var both=Find<CheckBox>(d,"双语显示");
+                var keep=Find<CheckBox>(d,"静音时保留末句");
                 var automatic=Find<CheckBox>(d,"自动");
                 var seconds=Find<NumericUpDown>(d,"最短停留秒数");
+                Expect(d.Controls.OfType<CheckBox>().Count(c=>c.Visible)==2 &&
+                    keep.Visible && keep.Left==input.Left && Math.Abs(keep.Right-output.Right)<=1 &&
+                    keep.Top>=seconds.Bottom && keep.Bottom<save.Top && !String.IsNullOrEmpty(keep.AccessibleDescription),
+                    "Only timing and silence controls remain on the subtitle page");
                 Expect(automatic.Checked && !seconds.Enabled,"Automatic hold disables manual changes");
                 CheckArrowSurface(input);CheckArrowSurface(output);CheckArrowSurface(seconds);
-                Expect(input.Text=="英语" && output.Text=="简体中文","Default direction");
+                Expect(input.Text=="自动识别" && output.Text=="简体中文" &&
+                    input.AccessibleDescription.Contains("自动识别"),"Default direction");
                 Find<Button>(d,"流式").PerformClick();
                 Expect(d.Result.Mode=="stream","Switch to stream");
                 Find<Button>(d,"整句").PerformClick();
                 Find<Button>(d,"强力").PerformClick();
                 output.SelectedItem="日语";
-                Expect(output.Text=="日语" && both.Enabled,"Select a different subtitle language");
+                Expect(output.Text=="日语" && input.Text=="自动识别","Select a different subtitle language");
                 input.SelectedItem="日语";
-                Expect(input.Text=="日语" && !both.Enabled,"Same transcription and subtitle language disables bilingual");
+                Expect(input.Text=="日语" && output.Text=="日语","Same transcription and subtitle language");
                 output.SelectedItem="仅原文";
-                Expect(output.Text=="仅原文" && !both.Enabled,"Original only disables bilingual");
+                Expect(output.Text=="仅原文" && input.Text=="日语","Original only retains the source language");
                 output.SelectedItem="韩语";
-                Expect(output.Text=="韩语" && both.Enabled,"Different languages re-enable bilingual");
+                Expect(output.Text=="韩语" && input.Text=="日语","Switch back to a translation target");
                 automatic.Checked=false;
                 Expect(seconds.Enabled,"Custom hold selectable");
                 CheckArrowSurface(seconds);
@@ -192,37 +360,61 @@ internal static class DialogSmoke
                 Expect(seconds.Value==2.5M,"Increase hold time by one tenth of a second");
                 seconds.DownButton();
                 Expect(seconds.Value==2.4M,"Decrease hold time by one tenth of a second");
-                Find<CheckBox>(d,"字幕置顶").Checked=false;
-                Find<CheckBox>(d,"静音时保留末句").Checked=false;
+                keep.Checked=false;
                 if(args.Length>=2)SavePreview(d,args[1]);
                 CheckAppearance(d,args);
                 Expect(prefs.SourceFontSize==15 && prefs.TranslationFontSize==25 &&
-                    prefs.BackgroundTransparency==4,"Appearance changes are private until saved");
+                    prefs.BackgroundTransparency==4 && prefs.AutoHideBackground,"Appearance changes are private until saved");
+                Find<Button>(d,"后台").PerformClick();
+                var sleep=Find<CheckBox>(d,"后台自动休眠（60 秒）");
+                var hide=Find<CheckBox>(d,"关闭时隐藏到托盘");
+                Expect(sleep.Visible && sleep.Checked && hide.Visible && !hide.Checked && !input.Visible &&
+                    !Find<Control>(d,"双语效果预览").Visible && !d.Result.CloseToTray,"Background page defaults");
+                var visible=d.Controls.OfType<CheckBox>().Where(c=>c.Visible).ToArray();
+                Expect(visible.Length==4 && visible.All(c=>c.Left==hide.Left && c.Bottom<save.Top &&
+                    !String.IsNullOrEmpty(c.AccessibleDescription)) && save.Bottom<d.ClientSize.Height,
+                    "Compact aligned background options with accessible hints");
+                Expect(!d.StartAtLogin,"Fresh install does not opt into startup");
+                Find<CheckBox>(d,"开机自启动到托盘").Checked=true;
+                hide.Checked=true;
+                sleep.Checked=false;
+                Find<CheckBox>(d,"优先共用 LazyTyper 听写模型").Checked=true;
+                Expect(!prefs.CloseToTray && prefs.AutoSleep && !prefs.ShareAsr,"Background edits stay private");
+                if(args.Length>=4)SavePreview(d,args[3]);
                 save.PerformClick();
-                Expect(d.DialogResult==DialogResult.OK && d.Result.Save(cfg),"Save custom preferences");
+                Expect(d.DialogResult==DialogResult.OK && d.StartAtLogin && d.Result.Save(cfg),"Save custom preferences");
             }
             var restored=Preferences.Load(cfg);
+            Expect(restored.CloseToTray && !restored.AutoSleep && restored.ShareAsr,"Restore background options");
+            Expect(!restored.AlwaysOnTop && !restored.Bilingual,"Saving settings preserves overlay button preferences");
             Expect(restored.Mode=="sentence" && restored.Filter=="strong" && restored.HoldMs==2400 &&
-                !restored.AlwaysOnTop && !restored.KeepLast && restored.Source=="ja" && restored.Target=="ko",
+                !restored.KeepLast && restored.Source=="ja" && restored.Target=="ko",
                 "Restore all settings");
             Expect(restored.SourceFontSize==18 && restored.TranslationFontSize==31 &&
                 restored.SourceColor=="#CAEAFE" && restored.TranslationColor=="#FFE485" &&
-                restored.BackgroundTransparency==60,"Restore font sizes, colors and transparency");
+                restored.BackgroundTransparency==60 && !restored.AutoHideBackground,"Restore font sizes, colors and background options");
             using(var d=Open(restored,model)){
-                Expect(Find<ComboBox>(d,"听写语言").Text=="日语" && Find<ComboBox>(d,"字幕语言").Text=="韩语"
+                Expect(Find<ComboBox>(d,"原声语言").Text=="日语" && Find<ComboBox>(d,"字幕语言").Text=="韩语"
                     && Find<NumericUpDown>(d,"最短停留秒数").Value==2.4M,"Reopen custom language and hold time");
                 Find<Button>(d,"平衡").PerformClick();
+                Find<Button>(d,"后台").PerformClick();
+                Expect(Find<CheckBox>(d,"关闭时隐藏到托盘").Checked &&
+                    !Find<CheckBox>(d,"后台自动休眠（60 秒）").Checked,"Reopen background options");
+                Find<CheckBox>(d,"关闭时隐藏到托盘").Checked=false;
+                Find<CheckBox>(d,"后台自动休眠（60 秒）").Checked=true;
                 Find<Button>(d,"外观").PerformClick();
                 Expect(Find<NumericUpDown>(d,"原文字号").Value==18 &&
                     Find<NumericUpDown>(d,"译文字号").Value==31 &&
                     Find<NumericUpDown>(d,"背景透明度百分比").Value==60 &&
+                    !Find<CheckBox>(d,"鼠标移出时隐藏背景").Checked &&
                     Find<Button>(d,"原文颜色").Text=="#CAEAFE" && Find<Button>(d,"译文颜色").Text=="#FFE485",
                     "Reopen customized appearance");
                 Find<Button>(d,"恢复默认外观").PerformClick();
                 Find<Button>(d,"取消").PerformClick();
                 Expect(restored.Mode=="sentence" && d.DialogResult==DialogResult.Cancel &&
                     restored.SourceFontSize==18 && restored.TranslationColor=="#FFE485" &&
-                    restored.BackgroundTransparency==60,"Cancel keeps original preferences");
+                    restored.BackgroundTransparency==60 && !restored.AutoHideBackground && restored.CloseToTray && !restored.AutoSleep,
+                    "Cancel keeps original preferences");
             }
         }finally{File.Delete(path);File.Delete(cfg);Directory.Delete(dir);}
     }

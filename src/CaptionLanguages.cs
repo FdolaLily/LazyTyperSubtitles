@@ -63,6 +63,35 @@ internal static class CaptionLanguages
         return id;
     }
 
+    // R2 labels use English names. Segmented MCP results contain text only.
+    // A missing label or "English" sometimes accompanies a Chinese transcript.
+    // Require evidence beyond the Han script, which is shared with Japanese.
+    static readonly Regex ChineseCue=new Regex(
+        @"(?:[我你您他她它][们們]|[这這那哪][个個样樣里裡边邊是次些种種]|[怎什][么麼]|天[气氣]|" +
+        @"[没沒]有|可以|[应應][该該]|不[是要会會]|[吗嗎呢吧啊][，。？！,.?!\s]*$|[的了在是也就都很还還把被得过過着著].*[的了在是也就都很还還把被得过過着著])");
+    internal static string PhraseSource(string source,string detected,string text)
+    {
+        if (source!="auto") return source;
+        string code="auto";
+        if (!String.IsNullOrEmpty(detected))
+            foreach(var pair in Languages)
+                if (String.Equals(pair.Value.English,detected,StringComparison.OrdinalIgnoreCase)){
+                    code=pair.Key;
+                    break;
+                }
+        bool kana=Regex.IsMatch(text,@"[\u3041-\u3096\u30a1-\u30fa\uff66-\uff9d]");
+        bool hangul=Regex.IsMatch(text,@"[\uac00-\ud7a3\u1100-\u11ff\u3131-\u318e]");
+        bool han=Regex.IsMatch(text,@"[\u3400-\u9fff]");
+        if((han || kana || hangul) && Regex.IsMatch(text,@"[a-zA-Z]{2,}\s+[a-zA-Z]{2,}"))return "auto";
+        if(kana && hangul)return "auto";
+        if(kana)return "ja";
+        if(hangul)return "ko";
+        if(han && code!="ja" && code!="zh-Hant" && ChineseCue.IsMatch(text))return "zh";
+        if(han && code!="zh" && code!="ja" && code!="zh-Hant")return "auto";
+        if(!han && (code=="zh" || code=="ja" || code=="ko" || code=="zh-Hant"))return "auto";
+        return code;
+    }
+
     const string Common = "fr de es pt it ru ar";
     const string More = "vi th id tr hi ms nl sv da fi pl cs fa el hu mk ro";
     const string Extra = "uk he no bn ur ta bg hr sk sl et lv lt mt km lo my sw ca";

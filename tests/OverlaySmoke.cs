@@ -2,12 +2,82 @@ using System;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 // Test the actual rendering path and per-pixel alpha without capturing any
 // desktop content, starting audio capture or changing the user's settings.
 sealed partial class Subtitles
 {
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd,int attribute,out int value,int size);
+    void CheckWindowFrame()
+    {
+        // The system frame is composited after DrawOverlay. A clear bitmap
+        // alone cannot detect a regression to forced rounded corners.
+        int corner;
+        if(DwmGetWindowAttribute(Handle,33,out corner,sizeof(int))!=0){
+            Console.WriteLine("SKIP  Window corner attribute unavailable");
+            return;
+        }
+        AssertOverlay(corner==1,"Caption window opts out of system rounding");
+        RecreateHandle();
+        AssertOverlay(DwmGetWindowAttribute(Handle,33,out corner,sizeof(int))==0 && corner==1,
+            "Caption window frame policy survives handle recreation");
+    }
+    void CheckMenuLayout(ToolStripDropDownMenu menu,string[] previews,int index,int labels,int checks,int arrows)
+    {
+        menu.CreateControl();
+        menu.PerformLayout();
+        menu.Size=menu.GetPreferredSize(Size.Empty);
+        using(var image=new Bitmap(menu.Width,menu.Height)){
+            menu.DrawToBitmap(image,new Rectangle(Point.Empty,menu.Size));
+            if(previews.Length>index)image.Save(previews[index],ImageFormat.Png);
+            foreach(ToolStripItem item in menu.Items){
+                var row=item as ToolStripMenuItem;
+                if(row==null)continue;
+                if(row.Text.EndsWith("…") || row.Text.EndsWith("..."))
+                    throw new InvalidOperationException("Unexpected menu ellipsis");
+                int left=image.Width,right=0,top=image.Height,bottom=0;
+                int tick=0,arrow=0;
+                for(int y=row.Bounds.Top;y<row.Bounds.Bottom;y++)
+                for(int x=1;x<image.Width-1;x++){
+                    var pixel=image.GetPixel(x,y);
+                    if(pixel.G<140)continue;
+                    if(x<23){if(pixel.G>pixel.R+40)tick++;continue;}
+                    if(x>=image.Width-23){if(pixel.B>pixel.R)arrow++;continue;}
+                    left=Math.Min(left,x);right=Math.Max(right,x);
+                    top=Math.Min(top,y);bottom=Math.Max(bottom,y);
+                }
+                if(left>=right || Math.Abs(left+right+1-image.Width)>U(5) ||
+                    Math.Abs(top+bottom+1-row.Bounds.Top-row.Bounds.Bottom)>U(6))
+                    throw new InvalidOperationException("Misaligned menu label: "+row.Text);
+                if(row.Checked!=(tick>=3) || row.HasDropDownItems!=(arrow>=3))
+                    throw new InvalidOperationException("Missing or unexpected tick or chevron: "+row.Text);
+                if(row.Checked)checks--;
+                if(row.HasDropDownItems)arrows--;
+                labels--;
+            }
+            if(labels!=0 || checks!=0 || arrows!=0)throw new InvalidOperationException("Unexpected menu content");
+        }
+    }
+    void CheckMenus(string[] previews)
+    {
+        string prior=mode;
+        mode="共用 LazyTyper · R2T2-Q8 分段听写";
+        using(var menu=BuildModelMenu(new[]{choice}))CheckMenuLayout(menu,previews,6,8,2,0);
+        mode=prior;
+        RefreshMenuItems("r2t2-q8");
+        CheckMenuLayout(shortcuts,previews,7,10,1,2);
+        CheckMenuLayout((ToolStripDropDownMenu)modeItem.DropDown,previews,8,3,1,0);
+        CheckMenuLayout((ToolStripDropDownMenu)sourceItem.DropDown,previews,9,CaptionLanguages.Sources("r2t2-q8").Length,1,0);
+        Console.WriteLine("OK  Centred model, tray, mode and language menus with ticks and light chevrons");
+        var work=new Rectangle(-1920,-200,1920,1040);
+        var size=shortcuts.Size;
+        AssertOverlay(TrayMenuOrigin(new Point(-72,860),size,work,4)==new Point(-72-size.Width,840-size.Height) &&
+            TrayMenuOrigin(new Point(-1910,-210),size,work,4)==new Point(-1910,-200) &&
+            TrayMenuOrigin(new Point(-230,700),size,work,4)==new Point(-230-size.Width,696-size.Height),
+            "Tray placement follows the taskbar or overflow icon on negative-coordinate monitors");
+    }
     static void AssertOverlay(bool ok,string message)
     {
         if(!ok)throw new InvalidOperationException(message);
@@ -23,7 +93,170 @@ sealed partial class Subtitles
         }
         return false;
     }
-    internal void TestOverlay(string dir,string preview)
+    void Snapshot(string[] paths,int index)
+    {
+        if(index>=paths.Length)return;
+        using(var output=new OverlaySurface(ClientSize)){
+            DrawOverlay(output.Frame);
+            output.Frame.Save(paths[index],ImageFormat.Png);
+        }
+    }
+    void CheckTools()
+    {
+        int right=0;
+        foreach(var item in toolbar){
+            if(item.Left<right || item.Top!=pin.Top || item.Height!=pin.Height ||
+               item.Width<U(32) || !ClientRectangle.Contains(item.Bounds))
+                throw new InvalidOperationException("Overlapping or clipped toolbar button");
+            right=item.Right;
+        }
+        AssertOverlay(model.Left==ClientSize.Width-quit.Right && model.Width==U(134) &&
+            pin.Bottom<ToolbarHeight && settings.Right<pin.Left && pin.Right<bilingual.Left &&
+            bilingual.Right<pause.Left && pause.Right<quit.Left,"Toolbar alignment at width "+Width);
+    }
+    void CheckHover(string[] previews)
+    {
+        var bounds=Bounds;
+        int transparency=preferences.BackgroundTransparency;
+        var outside=new Point(-1,-1);
+        var body=new MouseEventArgs(MouseButtons.None,0,Width/2,ToolbarHeight+5,0);
+        var header=new Point(pin.Left+pin.Width/2,pin.Top+pin.Height/2);
+        AssertOverlay(!toolbarVisible,"Start with captions only");
+        OnMouseMove(body);
+        AssertOverlay(toolbarVisible && pin.Visible && pin.Enabled,"Entering captions reveals the toolbar");
+        TrackToolbar(outside,100);
+        TrackToolbar(header,180);
+        TrackToolbar(outside,300);
+        AssertOverlay(toolbarVisible,"Crossing toolbar buttons cancels pending hide");
+        dragging=true;
+        TrackToolbar(outside,600);
+        dragging=false;
+        TrackToolbar(outside,800);
+        AssertOverlay(toolbarVisible,"Dragging outside keeps the toolbar available");
+        using(var before=new OverlaySurface(ClientSize))
+        using(var after=new OverlaySurface(ClientSize)){
+            DrawOverlay(before.Frame);
+            TrackToolbar(outside,1000);
+            TrackToolbar(header,1100);
+            LayoutLines();
+            pin.PerformClick();
+            AssertOverlay(!toolbarVisible && !pin.Visible && !pin.Enabled && !bilingual.Enabled &&
+                preferences.AlwaysOnTop,"Hidden buttons are inert even after a caption redraw");
+            DrawOverlay(after.Frame);
+            int main=ColorTranslator.FromHtml(preferences.TranslationColor).ToArgb();
+            int sub=ColorTranslator.FromHtml(preferences.SourceColor).ToArgb();
+            int mainInk=0,subInk=0;
+            for(int y=0;y<Height;y++)
+            for(int x=0;x<Width;x++){
+                var pixel=after.Frame.GetPixel(x,y);
+                if(y<ToolbarHeight || x<Width/4 || x>=Width*3/4){
+                    if(pixel.A!=0)throw new InvalidOperationException("Toolbar, background or grip remains visible");
+                    continue;
+                }
+                // Only compare solid glyph interiors. The outline and the
+                // panel underneath the antialiased edges change on hover.
+                int a=before.Frame.GetPixel(x,y).ToArgb(),b=pixel.ToArgb();
+                if((a==main || b==main || a==sub || b==sub) && a!=b)
+                    throw new InvalidOperationException("Caption fill moved on hover");
+                if(b==main)mainInk++;
+                if(b==sub)subInk++;
+            }
+            AssertOverlay(mainInk>0 && subInk>0 && Bounds==bounds && HasInk(after.Frame,Color.Black),
+                "Transparent panel with dark outlines and stationary bilingual glyphs");
+            Snapshot(previews,4);
+            OnMouseMove(body);
+            DrawOverlay(after.Frame);
+            AssertOverlay(preferences.BackgroundTransparency==transparency &&
+                before.Frame.GetPixel(10,10).A>0 && before.Frame.GetPixel(10,ToolbarHeight+5).A>0 &&
+                after.Frame.GetPixel(10,10).A==before.Frame.GetPixel(10,10).A &&
+                after.Frame.GetPixel(10,ToolbarHeight+5).A==before.Frame.GetPixel(10,ToolbarHeight+5).A,
+                "Hover restores the configured background and toolbar");
+        }
+        AssertOverlay(toolbarVisible && Bounds==bounds && service.Current(0),"Hover restores controls without moving or restarting captions");
+    }
+    void CheckFixedBackground(string[] previews)
+    {
+        var bounds=Bounds;
+        var saved=preferences.Copy();
+        var fixedStyle=saved.Copy();
+        fixedStyle.AutoHideBackground=false;
+        using(var open=new OverlaySurface(ClientSize))
+        using(var closed=new OverlaySurface(ClientSize)){
+            foreach(int percent in new[]{0,40,100}){
+                fixedStyle.BackgroundTransparency=percent;
+                ConfigureSettings(fixedStyle.Copy());
+                TrackToolbar(new Point(10,ToolbarHeight+5),100);
+                DrawOverlay(open.Frame);
+                TrackToolbar(new Point(-10,-10),200);
+                TrackToolbar(new Point(-10,-10),400);
+                DrawOverlay(closed.Frame);
+                int expected=(int)Math.Round(255*(100-percent)/100.0);
+                AssertOverlay(!toolbarVisible && !pin.Visible && open.Frame.GetPixel(10,10).A>=220 &&
+                    closed.Frame.GetPixel(10,10).A==0 &&
+                    closed.Frame.GetPixel(10,ToolbarHeight+5).A==expected &&
+                    closed.Frame.GetPixel(Width-6,Height-6).A==expected && Bounds==bounds,
+                    "Toolbar hides independently at "+percent+" percent transparency");
+                if(percent==40){
+                    Snapshot(previews,5);
+                    for(int y=ToolbarHeight;y<Height;y++)
+                    for(int x=0;x<Width-U(20);x++)
+                        if(open.Frame.GetPixel(x,y).ToArgb()!=closed.Frame.GetPixel(x,y).ToArgb())
+                            throw new InvalidOperationException("Hover changed a fixed caption panel");
+                }
+            }
+            ConfigureSettings(saved);
+            DrawOverlay(closed.Frame);
+            AssertOverlay(!toolbarVisible && closed.Frame.GetPixel(10,ToolbarHeight+5).A==0 &&
+                service.Current(0) && speaking && original=="He took the lead on lap three.",
+                "Re-enabling background auto-hide preserves caption and session");
+            TrackToolbar(new Point(10,ToolbarHeight+5),600);
+        }
+    }
+    void TestToolbar(string cfg,string[] previews)
+    {
+        preferences=new Preferences{BackgroundTransparency=40};
+        StyleFonts();
+        Bounds=new Rectangle(-12000,-12000,U(1062),U(117));
+        UpdateModel();
+        shown="他在第三圈取得了领先。";original="He took the lead on lap three.";speaking=true;
+        LayoutLines();
+        Show();
+        CheckWindowFrame();
+        ActiveControl=null;
+        CheckHover(previews);
+        CheckFixedBackground(previews);
+        CheckMenus(previews);
+        CheckTools();
+        AssertOverlay(pin.Active && pinItem.Checked && bilingual.Active && bilingual.Enabled &&
+            pin.AccessibleName=="取消置顶" && bilingual.AccessibleName=="关闭双语显示","Both toggles active");
+        Snapshot(previews,1);
+        pin.PerformClick();
+        bilingual.PerformClick();
+        var saved=Preferences.Load(cfg);
+        AssertOverlay(!TopMost && !pinItem.Checked && !pin.Active && !saved.AlwaysOnTop &&
+            !bilingual.Active && !saved.Bilingual && help.GetToolTip(pin)=="置顶字幕" &&
+            help.GetToolTip(bilingual)=="开启双语显示","Overlay toggles update the tray and saved preferences");
+        Snapshot(previews,2);
+        pinItem.PerformClick();
+        bilingual.PerformClick();
+        AssertOverlay(pin.Active && TopMost && pinItem.Checked && bilingual.Active &&
+            original=="He took the lead on lap three." && service.Current(0),"Display changes preserve the active caption session");
+        Size=MinimumOverlay();
+        LayoutLines();
+        CheckTools();
+        Snapshot(previews,3);
+        var oldPin=pin.Bounds;
+        var oldPause=pause.Bounds;
+        preferences.Target="original";LayoutLines();
+        AssertOverlay(!bilingual.Active && !bilingual.Enabled && pin.Bounds==oldPin && pause.Bounds==oldPause,
+            "Original-only disables the icon without moving adjacent commands");
+        preferences.Target=preferences.Source="en";LayoutLines();
+        AssertOverlay(!bilingual.Enabled,"Same-language mode disables bilingual display");
+        preferences.Target="zh";LayoutLines();
+        AssertOverlay(bilingual.Active && bilingual.Enabled,"Restore the bilingual choice after a language switch");
+        Hide();
+    }
+    internal void TestOverlay(string dir,string[] previews)
     {
         string path=Path.Combine(dir,"Qwen3.5-4B-test.gguf");
         File.WriteAllText(path,"GGUF"+new string(' ',1024));
@@ -53,19 +286,35 @@ sealed partial class Subtitles
         LayoutLines();
         using(var canvas=new OverlaySurface(ClientSize)){
             var frame=canvas.Frame;
+            SetToolbarVisible(true);
             DrawOverlay(frame);
             canvas.Present(Handle,Location);
-            AssertOverlay(Math.Abs(frame.GetPixel(10,10).A-89)<=1,"65 percent background transparency");
+            AssertOverlay(Math.Abs(frame.GetPixel(10,ToolbarHeight+5).A-89)<=1,"65 percent background transparency");
             AssertOverlay(HasInk(frame,ColorTranslator.FromHtml(saved.TranslationColor)) &&
                 HasInk(frame,ColorTranslator.FromHtml(saved.SourceColor)),"Both text colors remain opaque");
-            if(preview!=null)frame.Save(preview,ImageFormat.Png);
+            if(previews.Length>0)frame.Save(previews[0],ImageFormat.Png);
             preferences.BackgroundTransparency=100;DrawOverlay(frame);
-            AssertOverlay(frame.GetPixel(10,10).A<=1 && HasInk(frame,ColorTranslator.FromHtml(saved.SourceColor)),
+            AssertOverlay(frame.GetPixel(10,ToolbarHeight+5).A==1 && HasInk(frame,ColorTranslator.FromHtml(saved.SourceColor)),
                 "Invisible background keeps readable text");
             preferences.Target="original";preferences.BackgroundTransparency=0;shown=original;original="";
             LayoutLines();DrawOverlay(frame);
-            AssertOverlay(frame.GetPixel(10,10).A==255 && HasInk(frame,ColorTranslator.FromHtml(saved.SourceColor)) &&
+            AssertOverlay(frame.GetPixel(10,ToolbarHeight+5).A==255 && HasInk(frame,ColorTranslator.FromHtml(saved.SourceColor)) &&
                 !HasInk(frame,ColorTranslator.FromHtml(saved.TranslationColor)),"Original-only uses the source style");
+            preferences.SourceColor="#14202A";
+            SetToolbarVisible(false);
+            DrawOverlay(frame);
+            AssertOverlay(frame.GetPixel(10,ToolbarHeight+5).A==0 && HasInk(frame,Color.White) &&
+                HasInk(frame,ColorTranslator.FromHtml(preferences.SourceColor)),"Dark original text gets a light outline");
+            shown="";
+            DrawOverlay(frame);
+            for(int y=0;y<Height;y++)
+            for(int x=0;x<Width;x++)
+                if(frame.GetPixel(x,y).A!=0)throw new InvalidOperationException("Empty caption must be entirely transparent");
+            TrackToolbar(new Point(10,ToolbarHeight+5),100);
+            DrawOverlay(frame);
+            AssertOverlay(toolbarVisible && frame.GetPixel(10,ToolbarHeight+5).A==255,
+                "Pointer polling restores even an empty caption without MouseMove");
+            SetToolbarVisible(false);
         }
         preferences.TranslationFontSize=64;preferences.SourceFontSize=64;
         preferences.Target="zh";StyleFonts();LayoutLines();
@@ -73,6 +322,7 @@ sealed partial class Subtitles
         AssertOverlay(Hit(new Point(Width-2,Height-2))==(Edge.Bottom|Edge.Right) &&
             Hit(new Point(Width/2,1))==Edge.Top && Hit(new Point(Width/2,Height/2))==Edge.Move,
             "Resize edges, corner and drag area");
+        TestToolbar(json,previews);
     }
     internal void TestDispose(){DisposeTray();anim.Dispose();help.Dispose();}
 }
@@ -85,8 +335,8 @@ internal static class OverlaySmoke
         string dir=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         try{
-            using(var window=new Subtitles()){
-                try{window.TestOverlay(dir,args.Length==0?null:args[0]);}
+            using(var window=new Subtitles(new Preferences(),p=>p.Save(Path.Combine(dir,"test.json")))){
+                try{window.TestOverlay(dir,args);}
                 finally{window.TestDispose();}
             }
             return 0;

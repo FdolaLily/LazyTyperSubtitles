@@ -4,8 +4,28 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 
+// One instance per capture session. Store times only: no prior transcript
+// or translation is replayed into a new window.
+internal sealed class RacingContext
+{
+    long lastCue=-30000,lastVoice=-30000;
+    internal static bool Matches(string text)
+    {
+        return Regex.IsMatch(text,@"(?i)\b(?:formula\s*(?:1|one)|grand prix|verstappen|george russell|drs zone|pit lane|break the tow|break the (?:toe|two)[, ]+forcing)\b");
+    }
+    internal bool Begin(long start)
+    {
+        if(start-lastVoice>4500)lastCue=-30000;
+        return start-lastCue<=20000;
+    }
+    internal void End(long end,string text)
+    {
+        lastVoice=end;
+        if(Matches(text))lastCue=end;
+    }
+}
 
-// Confucius4-R2T2 stable-prefix decoding, U=1. The caller accumulates PCM
+// Confucius4-R2T2 stable-prefix decoding. The caller accumulates PCM
 // from the start of the utterance and calls Reset() at the next boundary.
 public sealed class R2Decoder : IDisposable
 {
@@ -13,9 +33,10 @@ public sealed class R2Decoder : IDisposable
     readonly LocalQwen lm;
     readonly R2Encoder encoder;
     int previousLength;
-    bool disposed, finished;
+    bool disposed, finished, balancedEnglish, racing;
     string stable = "", preview = "", language = "English";
     public string Preview { get { lock (gate) return preview; } }
+    internal string Language { get { lock (gate) return language; } }
     public string DeviceName { get { return lm.DeviceName; } }
 
     public R2Decoder(string modelPath, string mmprojPath)
@@ -40,7 +61,24 @@ public sealed class R2Decoder : IDisposable
                 if (features.Length > 0)
                 {
                     string hypothesis;
-                    string committed = lm.R2Continue(features, stable, final, ref language, out hypothesis);
+                    // Let a name or a group of short words settle before
+                    // committing the early, often ambiguous syllables.
+                    bool detecting=language.Length==0;
+                    int reserve=balancedEnglish && (language=="English" || detecting) ? (racing?6:4) : 1;
+                    string committed = lm.R2Continue(features, stable, final, ref language, out hypothesis,reserve,racing);
+                    // Reconsider short, ambiguous onsets. The decoder prefix
+                    // and language must become stable together.
+                    if(detecting && !final && n<14400){
+                        language="";
+                        committed=stable;
+                    }
+                    // On the first clear cue, reuse the acoustic features to
+                    // check only the uncommitted suffix with the vocabulary.
+                    if(balancedEnglish && !racing && language=="English" && RacingContext.Matches(hypothesis)){
+                        racing=true;
+                        committed=lm.R2Continue(features,stable,final,ref language,out hypothesis,6,true);
+                    }
+                    if(!final && reserve>1 && n<14400)committed=stable;
                     stable = committed;
                     preview = hypothesis;
                 }
@@ -52,12 +90,15 @@ public sealed class R2Decoder : IDisposable
     }
 
     public void Reset() { Reset("en"); }
-    public void Reset(string source)
+    public void Reset(string source) { Reset(source,false,false); }
+    internal void Reset(string source,bool balanced,bool raceContext)
     {
         lock (gate)
         {
             if (disposed) throw new ObjectDisposedException("R2Decoder");
             language = CaptionLanguages.AsrName(source);
+            balancedEnglish=balanced && (source=="en" || source=="auto");
+            racing=balancedEnglish && raceContext;
             previousLength = 0;
             stable = preview = "";
             finished = false;
@@ -78,7 +119,7 @@ public sealed class R2Decoder : IDisposable
 public sealed partial class LocalQwen
 {
     [DllImport(L, CallingConvention=C)] static extern int llama_model_n_embd_inp(IntPtr model);
-    const string BeforeAudio = "<|im_start|>system\n<|im_end|>\n<|im_start|>user\n<|audio_start|>";
+    const string RaceVocabulary = "Hot words list: [Formula 1, Grand Prix, Max Verstappen, George Russell, Charles Leclerc, Lando Norris, Lewis Hamilton, Oscar Piastri, Fernando Alonso, Ferrari, Red Bull, Mercedes, lap, break the tow]";
     const string AfterAudio = "<|audio_end|><|im_end|>\n<|im_start|>assistant\n";
 
     internal R2Encoder CreateR2Encoder(string path) { return new R2Encoder(model, path); }
@@ -118,12 +159,13 @@ public sealed partial class LocalQwen
         finally { pos.Free(); audio.Free(); }
     }
 
-    internal string R2Continue(float[] features, string stable, bool final, ref string language, out string hypothesis)
+    internal string R2Continue(float[] features, string stable, bool final, ref string language, out string hypothesis,int reserve,bool racing)
     {
         int dim = llama_model_n_embd_inp(model);
         if (dim <= 0 || features.Length % dim != 0) throw new InvalidDataException("R2T2 embedding size mismatch.");
         int rows = features.Length / dim;
-        int[] beginning = R2Tokens(BeforeAudio, true, true);
+        string vocabulary=racing && language=="English" ? RaceVocabulary : "";
+        int[] beginning = R2Tokens("<|im_start|>system\n"+vocabulary+"<|im_end|>\n<|im_start|>user\n<|audio_start|>",true,true);
         string hint = String.IsNullOrEmpty(language) ? "" : "language "+language+"<asr_text>";
         int[] tail = R2Tokens(AfterAudio + hint + stable, false, true);
         if (rows < 1 || rows > BatchSize || rows + beginning.Length + tail.Length + MaxResponse > 1024)
@@ -161,20 +203,22 @@ public sealed partial class LocalQwen
             // R2T2 can already supply words before its language label settles.
             // A provisional result is safe to show, but do not lock in a
             // language when the label and the script visibly disagree.
-            if(detected.Equals("None",StringComparison.OrdinalIgnoreCase) ||
-               (detected=="English" && !Regex.IsMatch(delta,"[A-Za-z]") && Regex.IsMatch(delta,@"\p{L}"))){
+            string code=CaptionLanguages.PhraseSource("auto",detected,delta);
+            if(code=="auto" || (code=="en" && !Regex.IsMatch(delta,"[A-Za-z]") && Regex.IsMatch(delta,@"\p{L}"))){
                 hypothesis=delta.Trim();
                 return final?hypothesis:stable;
             }
-            language=detected;
+            language=CaptionLanguages.AsrName(code);
         }
         hypothesis = (stable + delta).TrimEnd();
         if (final || hypothesis.Length == 0) return hypothesis;
         int[] words = R2Tokens(hypothesis, false, false);
-        for (int i = words.Length - 1; i > 0; i--)
+        for (int i = words.Length - reserve; i > 0; i--)
         {
             string prefix = R2Text(words, i).TrimEnd();
             if (prefix.IndexOf('\ufffd') >= 0) continue;
+            if(reserve>1 && language=="English" && prefix.Length>0 && prefix.Length<hypothesis.Length &&
+                Char.IsLetterOrDigit(prefix[prefix.Length-1]) && Char.IsLetterOrDigit(hypothesis[prefix.Length]))continue;
             if (prefix.StartsWith(stable, StringComparison.Ordinal)) return prefix;
             break;
         }

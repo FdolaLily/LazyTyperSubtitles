@@ -8,24 +8,28 @@ internal sealed partial class CaptionSettings
     readonly DurationPicker translationSize=new DurationPicker(),sourceSize=new DurationPicker(),
         transparency=new DurationPicker();
     readonly ColorChoice translationColor=new ColorChoice(),sourceColor=new ColorChoice();
+    readonly CheckBox autoHideBackground=new SettingCheck();
     BilingualSample sample;
     bool initializing;
 
     void BuildAppearance()
     {
         LabelAt("双语预览",24,15,152);
-        var note=LabelAt("透明度只影响浮窗背景",242,15,256,true);
-        note.TextAlign=ContentAlignment.MiddleRight;
         sample=Place(new BilingualSample(values,scale){AccessibleName="双语效果预览"},24,45,474,158);
         AppearanceRow("译文",translationSize,translationColor,218);
         AppearanceRow("原文",sourceSize,sourceColor,264);
         Place(new Panel{BackColor=Surface},24,316,474,1);
-        LabelAt("背景透明度",24,340,100);
-        Number(transparency,"背景透明度百分比",0,100,406,340,72);
-        Place(new OpacityTrack(transparency){AccessibleName="背景透明度滑杆"},129,335,256,34);
-        LabelAt("%",483,340,22,true);
-        LabelAt("不透明",129,371,104,true);
-        LabelAt("完全透明",270,371,115,true).TextAlign=ContentAlignment.MiddleRight;
+        LabelAt("背景透明度",24,330,100);
+        Number(transparency,"背景透明度百分比",0,100,406,330,72);
+        Place(new OpacityTrack(transparency){AccessibleName="背景透明度滑杆"},129,325,256,34);
+        LabelAt("%",483,330,22,true);
+        LabelAt("不透明",129,354,104,true);
+        LabelAt("完全透明",270,354,115,true).TextAlign=ContentAlignment.MiddleRight;
+        Check(autoHideBackground,"鼠标移出时隐藏背景",values.AutoHideBackground,24,381,474);
+        Hint(autoHideBackground,"取消勾选后，字幕背景保持设定的透明度，工具栏仍会自动隐藏。");
+        autoHideBackground.CheckedChanged+=delegate{ReadAppearance();};
+        transparency.Enter+=delegate{sample.Adjusting(true);};
+        transparency.Leave+=delegate{sample.Adjusting(false);};
         var restore=ActionButton("恢复默认外观",24,435,139);
         restore.Click+=delegate{SetAppearance(new Preferences());};
         SetAppearance(values);
@@ -70,6 +74,7 @@ internal sealed partial class CaptionSettings
             translationColor.Text=style.TranslationColor;
             sourceColor.Text=style.SourceColor;
             transparency.Value=style.BackgroundTransparency;
+            autoHideBackground.Checked=style.AutoHideBackground;
         }
         finally{initializing=false;}
         ReadAppearance();
@@ -83,6 +88,7 @@ internal sealed partial class CaptionSettings
         values.TranslationColor=translationColor.Text;
         values.SourceColor=sourceColor.Text;
         values.BackgroundTransparency=(int)transparency.Value;
+        values.AutoHideBackground=autoHideBackground.Checked;
         sample.Invalidate();
     }
 
@@ -92,12 +98,16 @@ internal sealed partial class CaptionSettings
     {
         readonly Preferences style;
         readonly float scale;
+        bool hovered,adjusting;
         internal BilingualSample(Preferences style,float scale)
         {
             this.style=style;this.scale=scale;
             DoubleBuffered=true;TabStop=false;AccessibleRole=AccessibleRole.Graphic;
             AccessibleDescription="译文：这局我们赢了！ 原文：We won this round!";
+            MouseEnter+=delegate{hovered=true;Invalidate();};
+            MouseLeave+=delegate{hovered=false;Invalidate();};
         }
+        internal void Adjusting(bool value){adjusting=value;Invalidate();}
 
         static void Scenery(Graphics g,Rectangle area)
         {
@@ -134,17 +144,19 @@ internal sealed partial class CaptionSettings
                 int total=h1+gap+h2;
                 int band=Math.Min(Height,Math.Max((int)(scale*75),total+(int)(scale*18)));
                 var box=new Rectangle(0,(Height-band)/2,Width,band);
-                int alpha=(int)Math.Round(255*(100-style.BackgroundTransparency)/100.0);
-                using(var fill=new SolidBrush(Color.FromArgb(alpha,16,19,24)))g.FillRectangle(fill,box);
+                var paint=new CaptionPaint(style,hovered || adjusting);
+                using(var fill=new SolidBrush(Color.FromArgb(paint.BackgroundAlpha,16,19,24)))g.FillRectangle(fill,box);
                 int top=(Height-total)/2;
-                const TextFormatFlags flags=TextFormatFlags.SingleLine|TextFormatFlags.HorizontalCenter|
-                    TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding;
                 string cn=style.TranslationFontSize>54?"我们赢了！":"这局我们赢了！";
                 string en=style.SourceFontSize>44?"We won!":"We won this round!";
-                TextRenderer.DrawText(g,cn,translated,new Rectangle(0,top,Width,h1),
-                    ColorTranslator.FromHtml(style.TranslationColor),flags);
-                TextRenderer.DrawText(g,en,raw,new Rectangle(0,top+h1+gap,Width,h2),
-                    ColorTranslator.FromHtml(style.SourceColor),flags);
+                g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                using(var fmt=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center,
+                    FormatFlags=StringFormatFlags.NoWrap}){
+                    paint.DrawLine(g,cn,translated,ColorTranslator.FromHtml(style.TranslationColor),
+                        new RectangleF(0,top,Width,h1),fmt);
+                    paint.DrawLine(g,en,raw,ColorTranslator.FromHtml(style.SourceColor),
+                        new RectangleF(0,top+h1+gap,Width,h2),fmt);
+                }
             }
         }
     }

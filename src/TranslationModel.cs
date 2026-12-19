@@ -100,7 +100,7 @@ public sealed class Preferences
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LazyTyperSubtitles", "settings.json");
     static readonly Regex LanguageTag = new Regex(
         @"\A[a-z]{2,3}(?:-[a-z]{4})?(?:-[a-z]{2}|-[0-9]{3})?\z", RegexOptions.CultureInvariant);
-    string mode = "balanced", filter = "normal", source = "en", target = "zh";
+    string mode = "balanced", filter = "normal", source = "auto", target = "zh";
     int holdMs;
     int sourceFont=15, translationFont=25, transparency=4;
     string sourceInk="#B5C1D0", translationInk="#FFFFFF";
@@ -112,11 +112,13 @@ public sealed class Preferences
     public string SourceColor {get{return sourceInk;}set{sourceInk=ColorCode(value,"#B5C1D0");}}
     public string TranslationColor {get{return translationInk;}set{translationInk=ColorCode(value,"#FFFFFF");}}
     public int BackgroundTransparency {get{return transparency;}set{transparency=Math.Max(0,Math.Min(100,value));}}
+    public bool AutoHideBackground {get;set;}
     public int WindowLeft {get;set;}
     public int WindowTop {get;set;}
     public int WindowWidth {get;set;}
     public int WindowHeight {get;set;}
     public string AsrPath {get;set;}
+    public bool ShareAsr {get;set;}
     // An explicit ASR-only setup is complete even without a translation file.
     // Retain Target so adding a translator later restores the preferred language.
     public bool SpeechOnlySetup {get;set;}
@@ -128,6 +130,8 @@ public sealed class Preferences
     public string ModelPath { get; set; }
     public bool AlwaysOnTop { get; set; }
     public bool KeepLast { get; set; }
+    public bool CloseToTray { get; set; }
+    public bool AutoSleep { get; set; }
     public string Mode
     {
         get { return mode; }
@@ -160,7 +164,7 @@ public sealed class Preferences
         set { target = Language(value, "original", "zh"); }
     }
 
-    public Preferences() { Bilingual = AlwaysOnTop = KeepLast = true; }
+    public Preferences() { Bilingual = AlwaysOnTop = KeepLast = AutoSleep = AutoHideBackground = true; }
     public Preferences Copy() { return (Preferences)MemberwiseClone(); }
 
     static string Normalize(string value) { return (value ?? "").Trim().ToLowerInvariant(); }
@@ -204,19 +208,23 @@ public sealed class Preferences
     }
     internal static Preferences Load(string path)
     {
+        // Existing profiles used English when Source was absent or invalid.
+        // Start with automatic detection only when no profile exists.
+        var p = new Preferences { Source = "en" };
         try
         {
             // Type-check each field so a malformed value cannot discard the others.
             var data = new JavaScriptSerializer().DeserializeObject(File.ReadAllText(path, Encoding.UTF8))
                 as Dictionary<string, object>;
-            var p = new Preferences();
             if (data == null) return p;
             object v;
             if (data.TryGetValue("AsrPath", out v)) p.AsrPath = v as string;
+            if (data.TryGetValue("ShareAsr", out v) && v is bool) p.ShareAsr = (bool)v;
             if (data.TryGetValue("SpeechOnlySetup", out v) && v is bool) p.SpeechOnlySetup = (bool)v;
             if (data.TryGetValue("SourceFontSize", out v) && v is int) p.SourceFontSize = (int)v;
             if (data.TryGetValue("TranslationFontSize", out v) && v is int) p.TranslationFontSize = (int)v;
             if (data.TryGetValue("BackgroundTransparency", out v) && v is int) p.BackgroundTransparency = (int)v;
+            if (data.TryGetValue("AutoHideBackground", out v) && v is bool) p.AutoHideBackground = (bool)v;
             if (data.TryGetValue("SourceColor", out v)) p.SourceColor = v as string;
             if (data.TryGetValue("TranslationColor", out v)) p.TranslationColor = v as string;
             if (data.TryGetValue("WindowLeft", out v) && v is int) p.WindowLeft = (int)v;
@@ -227,6 +235,8 @@ public sealed class Preferences
             if (data.TryGetValue("ModelPath", out v)) p.ModelPath = v as string;
             if (data.TryGetValue("AlwaysOnTop", out v) && v is bool) p.AlwaysOnTop = (bool)v;
             if (data.TryGetValue("KeepLast", out v) && v is bool) p.KeepLast = (bool)v;
+            if (data.TryGetValue("CloseToTray", out v) && v is bool) p.CloseToTray = (bool)v;
+            if (data.TryGetValue("AutoSleep", out v) && v is bool) p.AutoSleep = (bool)v;
             if (data.TryGetValue("Mode", out v)) p.Mode = v as string;
             if (data.TryGetValue("Filter", out v)) p.Filter = v as string;
             if (data.TryGetValue("HoldMs", out v) && v is int) p.HoldMs = (int)v;
@@ -234,7 +244,9 @@ public sealed class Preferences
             if (data.TryGetValue("Target", out v)) p.Target = v as string;
             return p;
         }
-        catch (Exception) { return new Preferences(); }
+        catch (FileNotFoundException) { return new Preferences(); }
+        catch (DirectoryNotFoundException) { return new Preferences(); }
+        catch (Exception) { return p; }
     }
     public bool Save()
     {

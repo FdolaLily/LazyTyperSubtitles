@@ -11,7 +11,7 @@ internal static class SpeechSmoke
 {
     const string Phrase = "Hello everyone. Today we are playing a new game together.";
 
-    internal static short[] MakeClip()
+    internal static short[] MakeClip(string phrase=Phrase,int rate=0)
     {
         using (var ms = new MemoryStream())
         using (var synth = new SpeechSynthesizer())
@@ -22,7 +22,8 @@ internal static class SpeechSmoke
             {
                 if (!voice.Enabled || voice.VoiceInfo.Culture.TwoLetterISOLanguageName != "en") continue;
                 synth.SelectVoice(voice.VoiceInfo.Name);
-                synth.Speak(Phrase);
+                synth.Rate=rate;
+                synth.Speak(phrase);
                 synth.SetOutputToNull();
                 var data = ms.ToArray();
                 if (data.Length == 0 || data.Length % 2 != 0) throw new InvalidDataException("Empty or truncated synthetic audio.");
@@ -46,12 +47,15 @@ internal static class SpeechSmoke
         {
             short[] samples = MakeClip();
             Console.WriteLine("Synthetic English, {0:0.00}s", samples.Length / 16000.0);
-            using (var client = new LazySpeech())
+            string id=ModelSources.LazyAsrId(TranslationModel.Folder);
+            if(!CaptionService.CanShare(id))
+                throw new InvalidOperationException("Sharing needs a running LazyTyper and a matching local model.");
+            using (var client = new LazySpeech(id))
             {
                 for (int i = 1; i <= 2; i++)
                 {
                     var timer = Stopwatch.StartNew();
-                    string text = client.Transcribe(samples);
+                    string text = client.Transcribe(samples,i==1?"en":"auto");
                     Console.WriteLine("Call {0} ({1} ms): {2}", i, timer.ElapsedMilliseconds, text);
                     if (Words(text) != Words(Phrase)) throw new InvalidDataException("Unexpected words in transcription.");
                 }

@@ -59,14 +59,60 @@ internal sealed class OverlaySurface : IDisposable
     }
 }
 
+// Share background and outline decisions between the overlay and its preview.
+internal struct CaptionPaint
+{
+    readonly int transparency;
+    internal readonly int BackgroundAlpha;
+    internal CaptionPaint(Preferences style,bool hovered)
+    {
+        transparency=style.AutoHideBackground && !hovered?100:style.BackgroundTransparency;
+        BackgroundAlpha=(int)Math.Round(255*(100-transparency)/100.0);
+    }
+    internal void DrawLine(Graphics g,string text,Font font,Color color,RectangleF bounds,StringFormat format)
+    {
+        if(String.IsNullOrEmpty(text))return;
+        if(transparency>=80){
+            // Use the same GDI+ layout and font fallback for outline and fill.
+            // Integer offsets keep wrapping and glyph hinting unchanged.
+            int radius=Math.Max(1,Math.Min(4,(int)Math.Round(font.Size/16f)));
+            bool dark=299*color.R+587*color.G+114*color.B<115000;
+            using(var edge=new SolidBrush(Color.FromArgb(225,dark?Color.White:Color.Black))){
+                for(int y=-radius;y<=radius;y++)
+                for(int x=-radius;x<=radius;x++){
+                    int distance=x*x+y*y;
+                    if(distance<=radius*radius-radius || distance>radius*radius+radius)continue;
+                    var offset=bounds;offset.Offset(x,y);
+                    g.DrawString(text,font,edge,offset,format);
+                }
+            }
+        }else if(transparency>=40){
+            var shadow=bounds;shadow.Offset(1,1);
+            using(var ink=new SolidBrush(Color.FromArgb(155,0,0,0)))g.DrawString(text,font,ink,shadow,format);
+        }
+        using(var ink=new SolidBrush(color))g.DrawString(text,font,ink,bounds,format);
+    }
+}
+
 sealed partial class Subtitles
 {
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd,int attribute,ref int value,int size);
     OverlaySurface surface;
     Font sourceFont,translationFont,statusFont;
     bool drawPending;
     protected override CreateParams CreateParams
     {
         get{var cp=base.CreateParams;cp.ExStyle|=0x80000;return cp;} // WS_EX_LAYERED
+    }
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        // DWM can outline even fully transparent pixels on a rounded window.
+        // Apply only to the caption HWND, including after handle recreation.
+        const int DWMWA_WINDOW_CORNER_PREFERENCE=33,DWMWA_BORDER_COLOR=34;
+        int square=1,none=unchecked((int)0xFFFFFFFE); // DWMWCP_DONOTROUND, DWMWA_COLOR_NONE
+        DwmSetWindowAttribute(Handle,DWMWA_WINDOW_CORNER_PREFERENCE,ref square,sizeof(int));
+        DwmSetWindowAttribute(Handle,DWMWA_BORDER_COLOR,ref none,sizeof(int));
     }
     void StyleFonts()
     {
@@ -90,23 +136,15 @@ sealed partial class Subtitles
         return Math.Max((int)Math.Ceiling(font.GetHeight(g)),(int)Math.Ceiling(
             g.MeasureString(text,font,new SizeF(width,10000),format).Height));
     }
-    void DrawLine(Graphics g,string text,Font font,Color color,RectangleF bounds,StringFormat format)
-    {
-        if(String.IsNullOrEmpty(text))return;
-        if(preferences.BackgroundTransparency>=40){
-            var shadow=bounds;shadow.Offset(1,1);
-            using(var ink=new SolidBrush(Color.FromArgb(155,0,0,0)))g.DrawString(text,font,ink,shadow,format);
-        }
-        using(var ink=new SolidBrush(color))g.DrawString(text,font,ink,bounds,format);
-    }
-    void DrawCaptions(Graphics g)
+    void DrawCaptions(Graphics g,CaptionPaint paint)
     {
         bool second=speaking && Bilingual && !String.IsNullOrWhiteSpace(original);
         bool sourceOnly=speaking && !CanTranslate;
         Font main=!speaking?statusFont:sourceOnly?sourceFont:translationFont;
         Color sourceColor=ColorTranslator.FromHtml(preferences.SourceColor);
         Color primary=!speaking?muted:sourceOnly?sourceColor:ColorTranslator.FromHtml(preferences.TranslationColor);
-        int inset=U(159),w=Math.Max(1,Width-inset*2),gap=second?U(5):0,allowed=Height-U(10)-gap;
+        int inset=U(18),w=Math.Max(1,ClientSize.Width-2*inset);
+        int gap=second?U(4):0,allowed=ClientSize.Height-ToolbarHeight-U(8)-gap;
         using(var fmt=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center,
             Trimming=StringTrimming.EllipsisCharacter,FormatFlags=StringFormatFlags.LineLimit}){
             int first=HeightFor(g,shown,main,w,fmt);
@@ -118,9 +156,9 @@ sealed partial class Subtitles
                 first=Math.Min(first,Math.Max(minFirst,allowed-sub));
                 if(second)sub=Math.Min(allowed-first,HeightFor(g,original,sourceFont,w,fmt));
             }
-            int top=(Height-first-sub-gap)/2;
-            DrawLine(g,shown,main,primary,new RectangleF(inset,top,w,first),fmt);
-            if(second)DrawLine(g,original,sourceFont,sourceColor,new RectangleF(inset,top+first+gap,w,sub),fmt);
+            int top=ToolbarHeight+(ClientSize.Height-ToolbarHeight-first-sub-gap)/2;
+            paint.DrawLine(g,shown,main,primary,new RectangleF(inset,top,w,first),fmt);
+            if(second)paint.DrawLine(g,original,sourceFont,sourceColor,new RectangleF(inset,top+first+gap,w,sub),fmt);
         }
     }
     void DrawOverlay(Bitmap image)
@@ -129,18 +167,34 @@ sealed partial class Subtitles
             g.Clear(Color.Transparent);
             g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
             g.SmoothingMode=SmoothingMode.AntiAlias;
-            int alpha=(int)Math.Round(255*(100-preferences.BackgroundTransparency)/100.0);
-            // Fully transparent pixels pass mouse input through layered windows.
-            // Preserve a one-alpha hit surface so even an empty panel can move.
-            using(var bg=new SolidBrush(Color.FromArgb(Math.Max(1,alpha),BackColor)))
-                g.FillRectangle(bg,ClientRectangle);
-            DrawCaptions(g);
-            foreach(var button in new[]{model,settings,bilingual,pause,quit}){
-                if(button==bilingual && !CanTranslate)continue;
+            var paint=new CaptionPaint(preferences,toolbarVisible);
+            // Only an interactive panel needs a hit surface at 100% transparency.
+            int alpha=toolbarVisible?Math.Max(1,paint.BackgroundAlpha):paint.BackgroundAlpha;
+            if(alpha>0){
+                using(var bg=new SolidBrush(Color.FromArgb(alpha,BackColor)))
+                    g.FillRectangle(bg,0,ToolbarHeight,ClientSize.Width,ClientSize.Height-ToolbarHeight);
+            }
+            DrawCaptions(g,paint);
+            if(!toolbarVisible)return;
+            // Keep controls legible even when the caption backdrop is clear.
+            const int barAlpha=240;
+            g.SetClip(new Rectangle(0,0,ClientSize.Width,ToolbarHeight));
+            using(var bar=new SolidBrush(Color.FromArgb(barAlpha,23,29,37)))
+                g.FillRectangle(bar,0,0,ClientSize.Width,ToolbarHeight);
+            using(var border=new Pen(Color.FromArgb(barAlpha/5,134,151,170)))
+                g.DrawLine(border,U(12),ToolbarHeight-1,ClientSize.Width-U(12),ToolbarHeight-1);
+            using(var divider=new Pen(Color.FromArgb(104,115,134,155),Math.Max(1f,scale))){
+                int y=ToolbarHeight/2;
+                int left=(model.Right+settings.Left)/2,right=(bilingual.Right+pause.Left)/2;
+                g.DrawLine(divider,left,y-U(8),left,y+U(8));
+                g.DrawLine(divider,right,y-U(8),right,y+U(8));
+            }
+            foreach(var button in toolbar){
                 var state=g.Save();
                 g.TranslateTransform(button.Left,button.Top);
                 button.DrawFace(g);g.Restore(state);
             }
+            g.ResetClip();
             // A small corner grip makes free resizing discoverable.
             using(var pen=new Pen(Color.FromArgb(150,muted),Math.Max(1f,scale))){
                 foreach(int n in new[]{5,9,13})

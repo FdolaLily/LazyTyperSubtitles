@@ -55,12 +55,14 @@ internal static class PortableSmoke
             {
                 if (step.Segment != segment)
                 {
-                    decoder.Reset("en");
+                    decoder.Reset("auto",true,false);
                     segment = step.Segment;
                 }
                 string text = decoder.Update(step.Samples, step.Final);
                 if (!step.Final) continue;
                 CheckText(text, "[a-zA-Z]");
+                if(CaptionLanguages.PhraseSource("auto",decoder.Language,text)!="en")
+                    throw new InvalidDataException("Unexpected automatic source language.");
                 sentences.Add(text.Trim());
             }
         }
@@ -79,6 +81,8 @@ internal static class PortableSmoke
             if (!ModelSources.Portable) throw new InvalidOperationException("Missing portable.flag.");
             var files = R2Files.Find();
             if (files == null || !files.Standalone) throw new InvalidDataException("Missing standalone R2T2.");
+            if(ModelSources.MatchesLocalAsr(files.Id,null,false))
+                throw new InvalidOperationException("Cannot share on an independent offline installation.");
             CheckModel(files.Speech, "asr");
             CheckModel(files.Projector, "asr");
             var model = TranslationModel.Preferred(null);

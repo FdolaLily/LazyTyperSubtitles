@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 
 internal static class PacingSmoke
 {
@@ -12,9 +14,135 @@ internal static class PacingSmoke
     {
         return new SpeechStep{Segment=id,Final=final};
     }
+    static void CheckPhrases()
+    {
+        const string lead="Hamilton takes the lead";
+        const string gap="and Norris is closing the gap on fresh tyres";
+        const string first=lead+" "+gap;
+        var phrases=new CaptionPhrases();
+        var preview=phrases.Read(Step(1,false),lead+" and the","en",false).Single();
+        Check(!preview.Step.Complete && !phrases.HasParts,"provisional tokens cannot commit text");
+        var split=phrases.Read(Step(1,false),first,"en",true).ToArray();
+        Check(split.Length==2 && split[0].Text==lead && split[0].Step.Complete && !split[0].Step.Final &&
+            split[1].Text==gap && !split[1].Step.Complete,"split at a stable conjunction without ending audio");
+        var end=phrases.Read(Step(1,true),first+". "+lead,"en",true).ToArray();
+        Check(end.Length==2 && end[0].Text==gap+"." && end[1].Text==lead &&
+            end[0].Step.Part==1 && end[1].Step.Part==2 && end[1].Step.Final,
+            "only new suffix advances, replay starts a new part");
+
+        var q=new CaptionQueue();
+        q.Offer(lead,"",split[0].Step);
+        q.Offer(gap,"",split[1].Step);
+        q.Offer(gap+".","",end[0].Step);
+        Check(q.Take(0).Zh==lead,"next part cannot overwrite a queued phrase");
+        q.Offer(lead,"",end[1].Step);
+        q.Offer("preview","",Step(2,false));
+        Check(q.Take(799)==null && q.Take(800).Zh==gap+"." && q.Take(1600).Zh==lead,
+            "prefer both completed phrases to a draft and catch up at the automatic minimum");
+        q.Reset();
+        var burst=Step(9,true);
+        q.Offer("甲","",burst.ForPart(0,true));
+        q.Offer("乙","",burst.ForPart(1,true));
+        q.Offer("丙","",burst.ForPart(2,false));
+        q.Offer("新预览","",Step(10,false));
+        Check(q.Take(0).Zh=="甲" && q.Take(800).Zh=="乙" && q.Take(1600).Zh=="丙",
+            "automatic hold keeps three simultaneous confirmations from one window");
+        const string numbers="Mr. Norris is 0.5 seconds behind on lap 42.";
+        int cut=CaptionPhrases.Boundary(numbers+" Box, box!","auto");
+        Check(cut==numbers.Length+1,"abbreviation, decimal and lap stay intact");
+        Check(CaptionPhrases.Boundary("The battle between Norris and Verstappen is heating up","en")==0,
+            "paired driver names stay together");
+        Check(CaptionPhrases.Boundary("Watch those front tyres now, Lewis.","en")==0 &&
+            CaptionPhrases.Boundary("Watch those front tyres now, Lewis. Keep pushing.","en")==
+            "Watch those front tyres now, Lewis. ".Length,"radio call stays with the message");
+        Check(CaptionPhrases.Boundary("Norris makes the pass and on lap seven moves up into second place.","en")==
+            "Norris makes the pass ".Length,"keep lap number with action");
+        var context=new RacingContext();
+        Check(!context.Begin(0),"no initial racing bias");
+        context.End(100,"Press F1 to open the help window.");
+        Check(!context.Begin(200),"a keyboard shortcut is not commentary");
+        context.End(400,"The Grand Prix starts soon.");
+        Check(context.Begin(600) && !context.Begin(4901) && !context.Begin(4950),
+            "a pause clears the vocabulary");
+        context.End(5100,"The pit lane is open.");
+        for(int t=7000;t<=25000;t+=2000){
+            Check(context.Begin(t),"topic active during commentary");
+            context.End(t+200,"Keep going.");
+        }
+        Check(!context.Begin(26000),"no indefinite topic carryover");
+        Check(CaptionPhrases.Boundary("他落后了0.5秒。下一圈就进站。","zh")=="他落后了0.5秒。".Length,"Chinese punctuation");
+        const string repeat="The safety car is out";
+        Check(CaptionPhrases.Boundary(repeat+" "+repeat,"en")==repeat.Length+1,"unpunctuated loop");
+        const string longText="The driver on the inside is moving up behind Max Verstappen into the first turn at full speed without any chance of passing another car on this lap";
+        var lines=new CaptionPhrases().Read(Step(3,true),longText,"en",true).ToList();
+        Check(lines.Count>=2 && lines.All(x=>x.Text.Split(' ').Length<=14) &&
+            String.Join(" ",lines.Select(x=>x.Text))==longText &&
+            lines.Any(x=>x.Text.Contains("Max Verstappen")),"bounded lossless split keeps name");
+        Check(new CaptionPhrases().Read(Step(4,true),longText,"en",false).Single().Text==longText,
+            "other modes keep original window");
+    }
+
+    static short[] Frames(int n,short level)
+    {
+        return Enumerable.Repeat(level,512*n).ToArray();
+    }
+    static void CheckBoundaries()
+    {
+        var steps=new List<SpeechStep>();
+        var detector=new StreamSegments(steps.Add,null,true);
+        detector.Append(Frames(10,1400),0);
+        detector.Append(Frames(10,900),230);
+        detector.Append(Frames(8,0),240);
+        var finals=steps.Where(s=>s.Final).ToList();
+        Check(finals.Count==2 && finals[0].Segment!=finals[1].Segment && !finals[1].Continuous &&
+            finals[1].Samples.All(x=>x!=1400),"capture gap detected even without worker flush");
+        steps.Clear();
+        detector.Append(Frames(60,1400),250);
+        detector.Append(Frames(4,0),260);
+        Check(steps.Last().Final,"balanced accepts a short break after sustained speech");
+        steps.Clear();
+        detector.Append(Frames(3,1400),270);
+        detector.Append(Frames(4,0),280);
+        Check(!steps.Any(s=>s.Final),"same short gap cannot cut an onset");
+        steps.Clear();
+        detector=new StreamSegments(steps.Add,null,true);
+        var continuous=Frames(90,20000).Concat(Frames(2,400)).Concat(Frames(45,20000)).Concat(Frames(8,0)).ToArray();
+        detector.Append(continuous,5000);
+        finals=steps.Where(s=>s.Final).ToList();
+        Check(finals.Count==2 && finals[1].Continuous &&
+            finals[0].Samples.Skip(91*512).All(x=>x==0) &&
+            finals[0].Samples.Take(91*512).Concat(finals[1].Samples).SequenceEqual(continuous),
+            "soft cut preserves every audio sample, padding only the preceding decoder input");
+        Check(steps.GroupBy(s=>s.Segment).All(g=>g.Select(s=>s.Samples.Length)
+            .SequenceEqual(g.Select(s=>s.Samples.Length).OrderBy(n=>n))),"decoder windows never shrink");
+        steps.Clear();
+        new StreamSegments(steps.Add,null).Append(continuous,5000);
+        Check(steps.Count(s=>s.Final)==1,"no change to other modes at a volume dip");
+        steps.Clear();
+        detector=new StreamSegments(steps.Add,null,true);
+        detector.Append(Frames(175,1800),5600);
+        detector.Append(Frames(10,1000),5700);
+        detector.Append(Frames(8,0),5800);
+        finals=steps.Where(s=>s.Final).ToList();
+        Check(finals.Count==2 && finals[1].Continuous &&
+            finals[1].Samples.TakeWhile(x=>x==1800).Count()==2*512 &&
+            finals[1].Samples.Count(x=>x==1000)==10*512,
+            "only the last 64 ms precede new audio after a hard cut");
+    }
     static void Main()
     {
+        CheckPhrases();
+        CheckBoundaries();
         Check(!PhrasePacer.Ready("We have the","",620,0),"hanging article");
+        Check(!PhrasePacer.Ready("Norris leads by 0.5","",760,0),"wait for time unit");
+        Check(!PhrasePacer.Ready("Hamilton did not","",740,0),"wait for negated action");
+        Check(!PhrasePacer.Ready("He dives into turn","",900,0),"wait for corner number");
+        Check(!PhrasePacer.Ready("And Lewis","",920,0) && !PhrasePacer.Ready("Leclerc says","",920,0),
+            "defer fragments of commentary");
+        Check(!PhrasePacer.Ready("Hamilton swings","",1600,0) &&
+            !PhrasePacer.Ready("Hamilton swings past Lando","",1800,0) &&
+            PhrasePacer.Ready("Hamilton swings past Lando Norris","",2100,0),
+            "wait for complete overtaking action and name");
         Check(!PhrasePacer.Ready("Go","",250,0),"single early word");
         Check(PhrasePacer.Ready("Lost", "",800,0),"single content word");
         Check(PhrasePacer.Ready("Go!","",560,0),"short command");

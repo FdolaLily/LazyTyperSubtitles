@@ -102,6 +102,25 @@ internal static class ModelSources
     {
         return Resolve(AsrFolder, DefaultAsrFolder, Portable?null:TranslationModel.Folder, out id);
     }
+    // Optional sharing never participates in the standalone model search.
+    internal static bool MatchesLocalAsr(string id,string legacy,bool running)
+    {
+        return running && !String.IsNullOrEmpty(id) && id==LazyAsrId(legacy);
+    }
+    internal static string LazyAsrId(string legacy)
+    {
+        if (!LocalPath(legacy)) return "";
+        try
+        {
+            string root = Path.GetDirectoryName(legacy);
+            foreach (string file in new[] { "current_provider.txt", "api_provider.txt" })
+                if (File.ReadAllText(Path.Combine(root, file), Encoding.UTF8).Trim() != "local") return "";
+            string id = File.ReadAllText(Path.Combine(root, "local_model.txt"), Encoding.UTF8).Trim().ToLowerInvariant();
+            return Regex.IsMatch(id, @"^[a-z0-9][a-z0-9_.-]{0,99}$") ? id : "";
+        }
+        catch (IOException) { return ""; }
+        catch (UnauthorizedAccessException) { return ""; }
+    }
     internal static R2Files Resolve(string chosen, string portable, string legacy, out string id)
     {
         id = "";
@@ -113,21 +132,11 @@ internal static class ModelSources
             return files;
         }
         // A broken explicit choice must not silently route audio to another provider.
-        if (explicitFolder || !LocalPath(legacy)) return null;
-        try
-        {
-            string root = Path.GetDirectoryName(legacy);
-            foreach (string file in new[] { "current_provider.txt", "api_provider.txt" })
-                if (File.ReadAllText(Path.Combine(root, file), Encoding.UTF8).Trim() != "local") return null;
-            string name = File.ReadAllText(Path.Combine(root, "local_model.txt"), Encoding.UTF8).Trim().ToLowerInvariant();
-            if (!Regex.IsMatch(name, @"^[a-z0-9][a-z0-9_.-]{0,99}$")) return null;
-            id = name;
-            if ((id != "r2t2-q8" && id != "r2t2-q4") || !TryFolder(Path.Combine(legacy, id), out files)) return null;
-            files.Standalone = false;
-            id = files.Id;
-            return files;
-        }
-        catch (IOException) { return null; }
-        catch (UnauthorizedAccessException) { return null; }
+        if (explicitFolder) return null;
+        id = LazyAsrId(legacy);
+        if ((id != "r2t2-q8" && id != "r2t2-q4") || !TryFolder(Path.Combine(legacy, id), out files)) return null;
+        files.Standalone = false;
+        id = files.Id;
+        return files;
     }
 }

@@ -64,6 +64,10 @@ class TranslationSmoke
                         VerifyLanguage(model, "Please close the door.", "en", "ja", "light", @"[\u3041-\u30ff]");
                         VerifyLanguage(model, "Please close the door.", "en", "ko", "normal", @"[\uac00-\ud7a3]");
                         VerifyLanguage(model, "Please close the door.", "auto", "zh-Hant", "strong", "門");
+                        Verify(model, "Hamilton did not pit on lap 42.", @"(?=.*(?:42|四十二)\s*圈)(?=.*(?:未|没|不).*(?:进站|进维修))");
+                        VerifyLanguage(model, "The safety car is 0.5 seconds ahead.", "auto", "zh", "normal",
+                            @"(?=.*安全车)(?=.*(?:领先|在前|快))(?=.*(?:0\.5|零点五|半)\s*秒)");
+                        Verify(model, "as they head down the straight into turn one.", @"直(?:道|线).*(?:一|1)\s*(?:号|个)?弯");
                     }
                     Verify(model, line, "红.*包");
                 }

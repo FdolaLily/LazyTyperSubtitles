@@ -14,7 +14,9 @@ public sealed partial class CaptionService {
     internal void Configure(Preferences value){
         var old=options;
         options=value.Copy();
-        if(old.Mode==value.Mode && old.Source==value.Source && old.Target==value.Target && old.Filter==value.Filter)return;
+        if(old.AutoSleep!=value.AutoSleep)UpdateSleepDeadline();
+        if(old.Mode==value.Mode && old.Source==value.Source && old.Target==value.Target &&
+            old.Filter==value.Filter && old.ShareAsr==value.ShareAsr)return;
         Interlocked.Increment(ref generation);
         wake.Set();
     }
@@ -26,9 +28,11 @@ public sealed partial class CaptionService {
         if(Array.IndexOf(targets,p.Target)<0)p.Target=Array.IndexOf(targets,"zh")>=0?"zh":"original";
         return p;
     }
-    static string Translate(LocalQwen translator, string text, Preferences p){
-        if(p.Target=="original" || p.Target==p.Source)return text;
-        return SpeechCleanup.Result(translator.Translate(text,p.Source,p.Target,p.Filter),p.Target,p.Filter);
+    internal static string Translate(LocalQwen translator, string text, Preferences p,string source){
+        if(p.Target=="original")return text;
+        if(source==p.Target || (source=="zh" && p.Target=="zh-Hant") || (source=="zh-Hant" && p.Target=="zh"))
+            return LocalQwen.ChineseScript(text,p.Target);
+        return SpeechCleanup.Result(translator.Translate(text,source,p.Target,p.Filter),p.Target,p.Filter);
     }
     void SendCaption(string main,string source,Preferences p,SpeechStep step){
         if(!Active(step.Epoch))return;
@@ -37,7 +41,10 @@ public sealed partial class CaptionService {
     }
     readonly AutoResetEvent wake = new AutoResetEvent(false);
     int generation, refreshVersion;
-    volatile bool paused;
+    volatile bool paused, sleeping;
+    bool hidden;
+    long sleepAt=Int64.MaxValue;
+    internal bool Sleeping {get{return sleeping;}}
     volatile Utterances current;
     volatile StreamSegments streamMeter;
     public string Recognition { get;private set; }
@@ -59,8 +66,25 @@ public sealed partial class CaptionService {
     }
     public void Start(){var t=new Thread(Run){IsBackground=true,Name="Offline subtitles"};t.SetApartmentState(ApartmentState.MTA);t.Start();}
     public void Stop(){exit.Cancel();wake.Set();}
-    public void SetPaused(bool value){ paused=value;Interlocked.Increment(ref generation);wake.Set(); }
-    bool Active(int epoch){return !exit.IsCancellationRequested && !paused && epoch==Volatile.Read(ref generation);}
+    public void SetPaused(bool value){
+        paused=value;
+        Interlocked.Increment(ref generation);
+        UpdateSleepDeadline();
+    }
+    internal void SetHidden(bool value){
+        hidden=value;
+        UpdateSleepDeadline();
+    }
+    // Only the UI changes the deadline. Moving between hidden and paused
+    // must not extend one uninterrupted period of inactivity.
+    void UpdateSleepDeadline(){
+        if(options.AutoSleep && (paused || hidden))
+            Interlocked.CompareExchange(ref sleepAt,StreamSegments.Now+60000,Int64.MaxValue);
+        else Interlocked.Exchange(ref sleepAt,Int64.MaxValue);
+        wake.Set();
+    }
+    bool SleepDue { get{return StreamSegments.Now>=Volatile.Read(ref sleepAt);} }
+    bool Active(int epoch){return !exit.IsCancellationRequested && !paused && !SleepDue && epoch==Volatile.Read(ref generation);}
 
     public static int Chrome(out IntPtr hwnd){
         int choice=0; hwnd=IntPtr.Zero;
@@ -79,11 +103,26 @@ public sealed partial class CaptionService {
         foreach(var p in list)p.Dispose();
         return list.Length>0;
     }
-    bool ModelsChanged(string asr,string revision){
+    internal static bool CanShare(string asr){
+        if(String.IsNullOrEmpty(asr))return false;
+        try{
+            return ModelSources.MatchesLocalAsr(asr,TranslationModel.Folder,LazySpeech.RunningMcp()!=null);
+        }
+        // A restricted desktop or inaccessible profile must not block standalone ASR.
+        catch(System.ComponentModel.Win32Exception){return false;}
+        catch(System.Security.SecurityException){return false;}
+        catch(InvalidOperationException){return false;}
+    }
+    long retrySharing;
+    bool PreferShared(string asr){
+        return options.ShareAsr && StreamSegments.Now>=retrySharing && CanShare(asr);
+    }
+    bool ModelsChanged(string asr,string revision,bool sharing=false){
         string nextId;
         var files=ModelSources.Resolve(out nextId);
         var model=Volatile.Read(ref requested);
-        return asr!=nextId || revision!=(files==null?null:files.Revision) || (model!=null && !model.IsCurrent);
+        return asr!=nextId || revision!=(files==null?null:files.Revision) || (model!=null && !model.IsCurrent)
+            || (files!=null && sharing!=PreferShared(asr));
     }
     void Ready(){
         update(Volatile.Read(ref requested)==null && options.NeedsTranslationSetup
@@ -98,17 +137,39 @@ public sealed partial class CaptionService {
         TranslationModel loaded=null;
         try{
                 while(!exit.IsCancellationRequested){
+                    // Capture has stopped and native inference has returned.
+                    // Do not reload on a rescan, a settings edit or a spurious wake.
+                    if(SleepDue){
+                        Interlocked.Increment(ref generation);
+                        if(stream!=null){stream.Dispose();stream=null;}
+                        if(translator!=null){translator.Dispose();translator=null;}
+                        loadedKey=failedKey=null;
+                        sleeping=true;
+                        while(!exit.IsCancellationRequested && (SleepDue || paused))wake.WaitOne();
+                        sleeping=false;
+                        continue;
+                    }
+                    if(paused){
+                        long left=Volatile.Read(ref sleepAt)-StreamSegments.Now;
+                        wake.WaitOne((int)Math.Max(0,Math.Min(Int32.MaxValue,left)));
+                        continue;
+                    }
                     int epoch=Volatile.Read(ref generation);
                     int refresh=Volatile.Read(ref refreshVersion);
                     bool force=refresh!=handledRefresh;
                     handledRefresh=refresh;
                     string asr;
+                    var config=options;
                     var files=ModelSources.Resolve(out asr);
+                    // Resolve and validate our own pair first, even when an
+                    // optional host is present. Never lose the offline path.
+                    if(force)retrySharing=0;
+                    bool sharing=files!=null && PreferShared(asr);
                     string key=files==null?null:files.Revision;
-                    if(stream!=null && (force || loadedKey!=key)){
+                    if(stream!=null && (sharing || force || loadedKey!=key)){
                         stream.Dispose();stream=null;loadedKey=null;
                     }
-                    if(force || failedKey!=key)failedKey=null;
+                    if(sharing || force || failedKey!=key)failedKey=null;
                     TranslationModel target=Volatile.Read(ref requested);
                     if(target!=null && !target.IsCurrent){
                         var replacement=TranslationModel.FromFile(target.PathName);
@@ -116,7 +177,6 @@ public sealed partial class CaptionService {
                         target=replacement;
                         if(target==null)selected(null,"翻译文件不可用，已切换为仅原文。请在“模型”中重新选择");
                     }
-                    var config=options;
                     var p=ForModels(config,target,asr);
                     bool original=p.Target=="original" || p.Source==p.Target;
                     if(original && translator!=null){
@@ -142,17 +202,17 @@ public sealed partial class CaptionService {
                             continue;
                         }
                     }
-                    if(!Active(epoch)){if(paused)wake.WaitOne(600);continue;}
+                    if(!Active(epoch))continue;
                     try{
                         if(original)p.Target="original";
-                        if(files!=null && key!=failedKey && stream==null){
+                        if(!sharing && files!=null && key!=failedKey && stream==null){
                             try{
                                 update("正在准备 R2T2 流式听写…","",false);
                                 stream=new R2Decoder(files.Speech,files.Projector);
                                 loadedKey=key;
                                 stream.Update(new short[6400],false);
                                 stream.Reset();
-                                try{if(translator!=null)translator.Translate("Hello.");}
+                                try{if(translator!=null && Active(epoch))translator.Translate("Hello.");}
                                 catch(Exception){LatencyProbe.Note("translation_warmup_error",null,0);}
                             }catch(Exception){
                                 if(stream!=null)stream.Dispose();
@@ -161,13 +221,14 @@ public sealed partial class CaptionService {
                                 continue;
                             }
                         }
-                        if(stream==null && (String.IsNullOrEmpty(asr) || (files!=null && files.Standalone) || !LazyRunning())){
+                        if(!sharing && stream==null && (String.IsNullOrEmpty(asr) || (files!=null && files.Standalone) || !LazyRunning())){
                             Recognition="听写模型不可用";
                             Status(files==null ? "点击“模型”选择听写目录，需同时包含 R2T2 和 mmproj 两个 GGUF 文件"
                                                : "R2T2 加载失败。请在“模型”中重新选择听写目录或重新扫描");
                             continue;
                         }
-                        Recognition=stream==null?"LazyTyper 分段听写":asr.ToUpperInvariant()+" 流式听写";
+                        Recognition=sharing?"共用 LazyTyper · "+asr.ToUpperInvariant()+" 分段听写":
+                            stream==null?"LazyTyper 分段听写":asr.ToUpperInvariant()+" 流式听写";
                         IntPtr hwnd;int pid=Chrome(out hwnd);
                         if(pid==0){Status("请打开 Chrome 并播放视频");continue;}
                         if(!Active(epoch))continue;
@@ -178,7 +239,10 @@ public sealed partial class CaptionService {
                                 stream.Dispose();stream=null;
                                 LatencyProbe.Note("stream_error",null,0);
                             }
-                        }else CaptureSession(pid,epoch,translator,failedKey,p,asr);
+                        }else CaptureSession(pid,epoch,translator,key,p,asr,sharing);
+                        // Host availability can change without a settings edit.
+                        // Reject queued callbacks from the previous capture.
+                        Interlocked.CompareExchange(ref generation,epoch+1,epoch);
                     }
                     catch(Exception){ if(Active(epoch)) Status("未能连接 Chrome 音频，正在重试…"); }
                 }
@@ -194,8 +258,8 @@ public sealed partial class CaptionService {
             Regex.IsMatch(text,@"[\p{L}\p{N}]") &&
             !Regex.IsMatch(text,@"(?:hot\s*words?\s*(?:list)?|热词(?:列表)?)\s*[:：]\s*[\[【]",RegexOptions.IgnoreCase);
     }
-    void CaptureSession(int pid,int epoch,LocalQwen translator,string failedKey,Preferences p,string asr){
-        using(var speech=new LazySpeech())
+    void CaptureSession(int pid,int epoch,LocalQwen translator,string revision,Preferences p,string asr,bool sharing){
+        using(var speech=new LazySpeech(sharing?asr:null))
         using(var cancel=CancellationTokenSource.CreateLinkedTokenSource(exit.Token))
         using(var queue=new BlockingCollection<short[]>(2)){
             var detector=new Utterances(samples=>{
@@ -210,37 +274,34 @@ public sealed partial class CaptionService {
             t.SetApartmentState(ApartmentState.MTA); t.Start();
             try{
                 Ready();
-                var last=Stopwatch.StartNew();var watch=Stopwatch.StartNew();
-                string previous=null;
+                var watch=Stopwatch.StartNew();
                 while(Active(epoch) && t.IsAlive){
                     if(watch.ElapsedMilliseconds>=1800){
                         watch.Restart();
-                        if(ModelsChanged(asr,failedKey))return;
+                        if(ModelsChanged(asr,revision,sharing))return;
                     }
                     detector.FlushSilence();
                     short[] clip;
                     if(!queue.TryTake(out clip,100))continue;
                     if(!Active(epoch))break;
-                    string english;
-                    try {english=Regex.Replace(speech.Transcribe(clip,p.Source),@"\s+"," ").Trim();}
+                    string text;
+                    try {text=TrimRecognition(speech.Transcribe(clip,p.Source));}
                     catch(Exception){
-                        if(Active(epoch)) Status("听写连接中断，请确认 LazyTyper 已开启本地听写");
-                        break;
+                        if(Active(epoch)){
+                            if(sharing){
+                                retrySharing=StreamSegments.Now+30000;
+                                update("共用听写暂不可用，正在切回独立听写…","",false);
+                            }else Status("听写连接中断，请确认 LazyTyper 已开启本地听写");
+                        }
+                        return;
                     }
                     if(!Active(epoch))break;
-                    if(!IsSpeech(english))continue;
-                    english=SpeechCleanup.Source(english,true,p.Source,p.Filter);
-                    if(english.Length==0)continue;
-                    if(english==previous && last.ElapsedMilliseconds<3700)continue;
-                    string chinese;
-                    try{chinese=Translate(translator,english,p);}
-                    catch(Exception){ if(Active(epoch)) Status("本地翻译暂时不可用，正在重试…");continue;}
-                    if(!Active(epoch))break;
-                    if(String.IsNullOrWhiteSpace(chinese))continue;
-                    chinese=Regex.Replace(chinese,@"\s+"," ").Trim();
-                    if(chinese.Length>165)chinese=chinese.Substring(0,164)+"…";
-                    SendCaption(chinese,english,p,new SpeechStep{Segment=StreamSegments.NewId(),Final=true,Epoch=epoch});
-                    previous=english;last.Restart();
+                    if(sharing && !CanShare(asr))return;
+                    if(text.Length==0)continue;
+                    var step=new SpeechStep{Segment=StreamSegments.NewId(),Final=true,Epoch=epoch};
+                    var last=new TranslationState();
+                    foreach(var phrase in new CaptionPhrases().Read(step,text,p.Source,p.Mode=="balanced"))
+                        RenderPhrase(phrase,translator,p,last,null);
                 }
             }finally{
                 current=null;
