@@ -1,48 +1,79 @@
 # LazyTyper 字幕项目协作指南
 
-本文件适用于整个仓库。面向用户的界面和说明用简体中文。操作前在仓库根目录查看 `git status --short --branch`，保留已有改动。使用方式见 [README.md](README.md)，随安装包分发的说明见 [installer/QuickStart.txt](installer/QuickStart.txt)。
+适用于整个仓库。面向用户的界面和说明用简体中文。PowerShell 命令从仓库根目录执行。先运行 `git status --short --branch`，保留已有改动。
 
-## 开发环境
+## 每次功能改动提交前
 
-- 目标为 Windows 11 x64、.NET Framework 4.8、WinForms。使用 **C# 5** 语法，保持系统自带的 x64 `csc.exe` 可编译。新增应用源码直接放在 `src\`，测试放在 `tests\`。
-- 从仓库根目录运行 PowerShell 命令。使用 UTF-8，按 `.gitattributes` 保留换行规范。含中文的 PowerShell 脚本保留 UTF-8 BOM，兼容 Windows PowerShell 5.1。
-- 运行 `.\scripts\build.ps1` 生成 `bin\Release\LazyTyper中文字幕.exe` 和同级 `engine\`。首次缺少原生库时会联网获取并校验。离线恢复方法见 README 的“构建”。
-- 运行中的浮窗是单实例。再次启动会唤回旧进程。验证新版本前先核对可执行文件路径，避免把旧实例的表现当作新版本结果。
+1. 对照 OpenAI 官方 [GPT-6.3 提示指南](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.3-astra#prompting-best-practices) 和 [Codex 的 AGENTS.md 指南](https://developers.openai.com/codex/guides/agents-md/)，根据本次代码差异和验证结果更新下方“项目经验”。
+2. 就近补充或修订可复用的经验，写清触发条件、应保留的行为和验证方法。合并重复项，移除过时结论，避免逐次追加开发日志或把单机测量值当作通用标准。
+3. 将 `AGENTS.md` 的经验更新与功能改动一起提交。提交前用 `git diff --cached -- AGENTS.md` 核实内容，再用 `git diff --cached --name-only` 和 `git diff --cached --check` 核对提交范围和格式。
 
-## 按任务定位代码
+## 开发与数据边界
 
-| 改动 | 主要入口 | 需要保留的行为 |
+- Windows 11 x64、.NET Framework 4.8、WinForms。用 **C# 5**，兼容系统 x64 `csc.exe`。新增应用源码直接放 `src\`，测试放 `tests\`。用 UTF-8，换行遵循 `.gitattributes`。含中文的 PowerShell 脚本保留 BOM，兼容 Windows PowerShell 5.1。
+- `.\scripts\build.ps1` 生成 `bin\Release\LazyTyper中文字幕.exe` 和同级 `engine\`。缺少原生库时会联网下载并校验。[离线恢复](README.md#构建) · [源码入口](README.md#源码结构)
+- 仅通过 WASAPI 采集 Chrome 进程树播放的声音，不使用麦克风。听写和翻译在本机完成。原生模型由后台线程管理，保留 CPU 回退。
+- 测试用合成语音、临时配置和隔离目录，勿改动真实配置或模型。个人路径、凭据、音频、字幕内容、GGUF 和下载缓存不得进入 Git 或发布包。构建产物不入 Git。
+
+## 项目经验
+
+### 字幕跟不上或漏句
+
+先看浮窗模型菜单中的**实际听写方式**，再核对模式、语言、双语和停留设置。
+
+- 优先节省显存时验证共用听写。复现快速英语解说时，分别检查独立和共用路径下的“流式＋英语”，避免把显示模式当作听写方式。
+- 新装默认关闭共用和自启动，使用平衡模式、自动识别原声、输出简体中文。升级保留用户选择。
+
+| 现象 | 排查入口 | 需要验证的行为 |
 | --- | --- | --- |
-| 音频与断句 | `ChromeAudio.cs`、`SpeechGate.cs`、`StreamSegments.cs` | 通过 WASAPI 采集 Chrome 进程树的播放音频，不使用麦克风。 |
-| 流式听写与翻译 | `CaptionService.cs`、`Streaming.cs`、`R2Encoder.cs`、`R2Decoder.cs`、`LocalQwen.cs` | 后台线程管理原生模型。切换模型、语言、模式或暂停后，丢弃旧会话的回调。保留 CPU 路径。 |
-| 过滤与停留 | `SpeechCleanup.cs`、`PhrasePacer.cs` | 在副本上精简原文，保留解码上下文。流式可修订，平衡按短语更新，整句只显示定稿。静音遵循保留末句设置。 |
-| 设置与浮窗 | `CaptionSettings.cs`、`AppearanceSettings.cs`、`Subtitles.cs`、`OverlaySurface.cs`、`OverlayBounds.cs`、`Tray.cs` | 原文和译文样式独立。背景透明度仅作用于背景。窗口恢复需覆盖负坐标和显示器断开。 |
-| 模型与语言 | `ModelSetup.cs`、`ModelMenu.cs`、`ModelSources.cs`、`ModelDownloads.cs`、`CaptionLanguages.cs` | 支持下载、导入和仅原文。按模型展示语言选项。手动选择的听写目录失效时提示重新选择，避免静默切换来源。 |
+| 选了流式却只出定稿 | `LazySpeech.cs`、`Utterances.cs` | LazyTyper 运行、本地接口可用且型号匹配（区分 Q4/Q8）时才能共用。共用只返回分段定稿。流式会提早切段，检查短停顿和连续讲话切点两侧有无漏词。共用失效时回退到可用的独立 R2T2。 |
+| 独立听写积压 | `StreamSegments.cs`、`Streaming.cs` | 新采样覆盖的旧预览可合并，遇到定稿即停止合并。保留完整解码上下文，慢设备也应有机会显示预览。 |
+| 开头漏掉几句 | `CaptionService.cs`、`LocalQwen.cs` | 两条路径都在采集前预热翻译模型。分别检查首次推理耗时、音频队列溢出和字幕队列丢帧。 |
+| 循环解说粘连 | `CaptionPhrases.cs`、`SpeechCleanup.cs` | 仅用稳定前缀或定稿确认短语边界，在副本上精简，只翻译当前短语。Chrome 缺少可靠的循环边界，避免全局去重误删下一轮。赛车词表仅在明确线索下短时启用。 |
 
-新增设置时同步检查 `TranslationModel.cs` 中的 `Preferences` 默认值、字段校验、逐项读取和保存。设置窗口编辑副本，取消不写入，保存后再应用。仅修改外观时保持听写连续。用旧版配置和含异常字段的配置验证迁移。
+共用听写遇到连续快语速时，流式模式在约 2.2 秒的窗口内寻找靠近末尾的低音量切点。切点后至少留 150 毫秒给下一段，降低尾音被过滤的风险。改动切段时用 `PacingSmoke.CheckSharedSpeech` 验证前后音频拼接无遗漏、无重复。
 
-## 模型与数据边界
+### 字幕停留与多行滚动
 
-- 安装版和便携版均通过 `portable.flag` 启用独立模式。配置位于程序同级的 `settings.json`，目录内模型路径保存为相对路径。听写目录 `models\asr` 需同时有 R2T2 和 mmproj，翻译目录 `models\translation` 放单文件 Qwen GGUF。
-- 无标记的源码构建版读取 `%LOCALAPPDATA%\LazyTyperSubtitles\settings.json`，也能复用 LazyTyper 的本地模型。分段听写兼容逻辑在 `LazySpeech.cs`。独立模式应能在未安装 LazyTyper 的环境工作。
-- 听写和翻译在本机处理。模型下载由用户发起，保留断点续传、SHA-256 校验和校验成功后再替换文件的流程。更新推荐模型时核对固定版本、字节数、哈希、许可链接和界面文案。
-- 测试使用临时配置、合成语音和隔离目录。避免覆盖真实配置或改动用户模型。不要将个人路径、凭据、音频、字幕内容、GGUF、下载缓存或构建产物写入 Git 或发布包。
+- `PhrasePacer.cs` 中按 `Epoch`、`Segment`、`Part` 区分会话、语段和短语。同句原位修订，相同定稿不重置计时。待显示队列优先保留定稿，仅在内存中保留最近完成的短语。
+- 流式的 **0.2 秒是同句自动修订间隔**。换句时留约 0.8 至 1.4 秒阅读，包含上一句滚到上方后仍可见的时间。空间不足时等阅读期满再换句。手动停留在大窗也生效。平衡按短语更新，整句只显示定稿。
+- `Subtitles.cs` 和 `OverlaySurface.cs` 用相同的换行高度判断何时换句和能显示几组。最新句在下，原文和译文成组上移。测试刚好容纳两组、再缩小 1 像素、长句修订、改字号和切换双语。滚动结束后只保留完整的历史组，优先显示当前句。
+- 暂停、休眠、切换模式、语言、模型或重扫时清空队列与历史，丢弃旧回调。只改外观保持听写连续。关闭“静音时保留末句”后，停留期满清空整个字幕区。
 
-## 按改动选择验证
+### 设置、浮窗与托盘
 
-| PowerShell 命令 | 覆盖范围和前提 |
+- 新增设置同步检查 `TranslationModel.cs` 中 `Preferences` 的默认值、校验、逐项读取和保存。编辑副本，取消不写入，保存后应用。验证旧配置迁移和异常字段隔离。切换原声保留指定的字幕语言。设置页少用说明和子标题，开关用复选框。
+- 顶部工具栏用图标切换置顶和双语。原文和译文的字号、颜色独立，透明度只影响背景。鼠标移出默认隐藏背景，可单独关闭。工具栏显隐不移动字幕、不触发休眠。透明空白收不到鼠标移动事件，保留指针轮询，覆盖空字幕、跨按钮、拖动和菜单展开。
+- 空帧全透明仍可能有系统外框。每次 `OnHandleCreated` 禁用浮窗 DWM 圆角和边框，保留文字描边。可用纯色底窗复查合成后的四边。窗口恢复覆盖负坐标和显示器断开。
+- 模型、托盘和子菜单用深色，文字按 `ClientSize` 居中，左侧勾选、浅色箭头、薄荷绿悬停，命令末尾无省略号。浮窗右键保留点击位置。托盘右键按下时记位置，`Opened` 时按最终尺寸和所在工作区定位，检查混合缩放、跨屏和隐藏图标区。
+- 登录启动项绑定账户和程序路径。`--startup` 在托盘待机，点“开始听写”才加载模型和采集。显示浮窗不解除手动暂停。× 按设置隐藏或退出。启用自动休眠时，连续隐藏或暂停满 60 秒只卸载本程序的模型。
+
+## 按改动验证
+
+只改文档时核对路径、参数和差异即可。其余按需选用下列命令。前四项共用 `bin\Tests\`，均含六组离线检查，多项分开串行运行。
+
+| PowerShell 命令 | 覆盖范围与前提 |
 | --- | --- |
-| `.\scripts\test.ps1 -SettingsOnly` | 六组离线检查，覆盖偏好、口语清理、节奏、语言、模型发现和模拟下载。无需真实模型。 |
-| `.\scripts\test.ps1 -Dialog` | 包含上述检查，另测设置、浮窗和模型向导。需要 Windows 桌面会话。 |
-| `.\scripts\test.ps1 -Streaming` | 需要可发现的 R2T2 模型对。检查人声检测、流式预览、稳定前缀和定稿。缺中文合成语音时跳过中文用例。 |
-| `.\scripts\test.ps1 -PortableDirectory $dir` | 单独使用。将 `$dir` 设为已配置模型、可写且带完整引擎的解压目录。仅测独立听写和翻译，不自动下载依赖。 |
-| `.\scripts\test.ps1` | 基础检查、LazyTyper 本地 MCP 听写及 Qwen 翻译。需运行 LazyTyper。`-ModelPath` 仅指定翻译模型。 |
+| `.\scripts\test.ps1 -SettingsOnly` | 无需模型。偏好迁移、口语清理、节奏、语言、模型发现、模拟下载。`PacingSmoke.cs` 测人名、小数、否定、重复、共用切段和滚动队列。 |
+| `.\scripts\test.ps1 -Dialog` | 需桌面会话。测设置、托盘、模型向导和浮窗，`tests/OverlaySmoke.cs` 中的 `Subtitles.CheckScrolling` 检查实际绘制。 |
+| `.\scripts\test.ps1 -Streaming` | 需可发现的 R2T2 模型对。测人声检测、预览、稳定前缀和定稿。`StreamingSmoke.CheckFastLoop` 检查流式、平衡三轮快语速短语能否拼回定稿。缺中文语音时跳过中文用例。 |
+| `.\scripts\test.ps1` | 需运行 LazyTyper 并启用本地听写。测 MCP 听写和 Qwen 翻译，`-ModelPath` 仅指定翻译模型。不含桌面或独立流式测试。 |
+| `.\scripts\test.ps1 -PortableDirectory $dir` | 单独使用。可写解压目录须含 `portable.flag`、完整引擎和两类模型。仅测独立听写和翻译，不自动下载依赖。 |
 
-语音测试需要可用的 `System.Speech` 英文合成语音。合成测试不覆盖真实 Chrome 采集。改动时延时按 README 的实测步骤使用 `--measure` 和 `scripts\summarize-latency.ps1`，区分首条预览与定稿，记录模式、样本数和缺失数。只改文档时核对路径、参数和差异即可。
+语音测试需 `System.Speech` 英文合成语音。短语能拼回听写定稿，只能说明分句未丢字或重复，听写本身仍可能误识别。合成测试不覆盖真实 Chrome 采集。验证 F1 循环解说时，逐轮对照音频核对原文与译文的车手、领先关系、圈数和时间差。
 
-## 发布和交付
+### 时延对比
 
-- 自动发布入口为 `.github/workflows/release.yml`。推送 `v1.2.3` 一类标签发布正式版，`v1.2.3-rc.1` 一类标签发布预发布版。验证工作流时优先手动运行，仅生成测试包。保留安装版和 ZIP 的固定文件名，确保 README 的下载链接可用。
-- `.\scripts\package.ps1` 会重新构建，在 `bin\Packages\` 生成安装程序和便携 ZIP。维护打包白名单，保留引擎、Silero VAD、许可证、使用说明和独立模式标记。升级安装应保留模型和偏好。
-- 变更原生引擎时同步核对 `scripts\restore-engine.ps1`、`LazyTyperSubtitles.csproj`、原生绑定结构和 `vendor\engine\` 许可。发布前检查空目录首次启动、已有模型导入及中文和空格路径下的迁移。
-- 用户可见行为变化时同步更新 README 和随包说明。提交前检查 `git diff --cached --check` 和暂存文件范围。交付时说明实际验证、跳过项及原因，区分源码提交、打包和本机程序更新。
+用相同音频和窗口尺寸，切分变化时按原始语句对齐。记录听写方式、显示模式、冷启动或预热、样本数和缺失数。分开报告首个汉字、可修订预览和语音结束至定稿的延迟。
+
+- 独立 R2T2 按 [实测步骤](README.md#在播放时测量延迟) 使用 `--measure` 和 `.\scripts\summarize-latency.ps1`。`onsetToFirstHan` 包含直接定稿。`final=0` 也可能是已完成的 `PhraseEnd`，缺乏区分依据时注明无法统计可修订预览。
+- 共用分段缺少汇总所需的 `ready` 和 `step` 事件。另记分段、MCP 返回、翻译和上屏时刻，只记录时序和长度。
+
+## 模型与交付
+
+- 安装版和便携版用 `portable.flag`、同级 `settings.json` 和目录内相对路径，须能脱离 LazyTyper 运行。`models\asr` 需 R2T2 和 mmproj，`models\translation` 放单文件 Qwen GGUF。无标记版读取 `%LOCALAPPDATA%\LazyTyperSubtitles\settings.json`，可复用本地模型。
+- 保留下载、导入、仅原文及按模型列出语言的能力。手选听写目录失效时提示重选。下载由用户发起，支持续传，SHA-256 校验通过后再替换。更新推荐模型时核对固定版本、字节数、哈希、许可链接和文案。
+- **本机更新**　浮窗为单实例，重复启动会唤回旧进程。用户要求覆盖重启时，按路径核对实例，备份旧程序，正常退出后构建并启动。主窗口句柄为零时按进程核对分层窗口。复核新进程路径、启动时间、浮窗状态及原设置。
+- **打包发布**　`.\scripts\package.ps1` 重建并输出到 `bin\Packages\`。保留安装包和 ZIP 固定名称，按白名单分发程序、引擎、Silero VAD、许可、说明及独立标记。变更引擎时核对 `scripts\restore-engine.ps1`、`LazyTyperSubtitles.csproj`、原生绑定及 `vendor\engine\` 许可。
+- 发布前验证空目录首次启动、模型导入、中文和空格路径迁移、升级保留模型和偏好。[发布工作流](.github/workflows/release.yml) 手动运行只生成测试包。推送 `v1.2.3` 类标签发布正式版，`v1.2.3-rc.1` 类标签发布预发布版。
+- 用户可见行为变化时同步 [README](README.md) 和 [随包说明](installer/QuickStart.txt)。交付时区分源码提交、打包、本机更新和发布，说明实际验证及跳过原因。

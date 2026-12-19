@@ -136,29 +136,104 @@ sealed partial class Subtitles
         return Math.Max((int)Math.Ceiling(font.GetHeight(g)),(int)Math.Ceiling(
             g.MeasureString(text,font,new SizeF(width,10000),format).Height));
     }
+    int CaptionSpace {get{return ClientSize.Height-ToolbarHeight-U(8);}}
+    int CaptionWidth {get{return Math.Max(1,ClientSize.Width-2*U(18));}}
+    int RowGap {get{return U(10);}}
+    long scrollAt=-1;
+    bool entering;
+    void StopScroll()
+    {
+        if(scrollAt<0)return;
+        scrollAt=-1;
+        anim.Interval=50;
+    }
+    static StringFormat CaptionFormat()
+    {
+        return new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center,
+            Trimming=StringTrimming.EllipsisCharacter,FormatFlags=StringFormatFlags.LineLimit};
+    }
+    struct CaptionSize
+    {
+        internal int Main,Sub,Gap;
+        internal int Height {get{return Main+Sub+Gap;}}
+    }
+    CaptionSize MeasureCaption(Graphics g,StringFormat fmt,Font main,string text,string raw)
+    {
+        var size=new CaptionSize{Main=HeightFor(g,text,main,CaptionWidth,fmt)};
+        if(Bilingual && !String.IsNullOrWhiteSpace(raw)){
+            size.Sub=HeightFor(g,raw,sourceFont,CaptionWidth,fmt);
+            size.Gap=U(4);
+        }
+        return size;
+    }
+    // Queue pacing and painting must agree even after a resize, a font
+    // change or a bilingual toggle. Count one gap per row, including the last.
+    int CaptionCost(CaptionQueue.Frame frame)
+    {
+        if(surface==null)return CaptionSpace+RowGap;
+        using(var g=Graphics.FromImage(surface.Frame))
+        using(var fmt=CaptionFormat()){
+            g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
+            return MeasureCaption(g,fmt,CanTranslate?translationFont:sourceFont,frame.Zh,frame.En).Height+RowGap;
+        }
+    }
     void DrawCaptions(Graphics g,CaptionPaint paint)
     {
-        bool second=speaking && Bilingual && !String.IsNullOrWhiteSpace(original);
-        bool sourceOnly=speaking && !CanTranslate;
-        Font main=!speaking?statusFont:sourceOnly?sourceFont:translationFont;
-        Color sourceColor=ColorTranslator.FromHtml(preferences.SourceColor);
-        Color primary=!speaking?muted:sourceOnly?sourceColor:ColorTranslator.FromHtml(preferences.TranslationColor);
-        int inset=U(18),w=Math.Max(1,ClientSize.Width-2*inset);
-        int gap=second?U(4):0,allowed=ClientSize.Height-ToolbarHeight-U(8)-gap;
-        using(var fmt=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center,
-            Trimming=StringTrimming.EllipsisCharacter,FormatFlags=StringFormatFlags.LineLimit}){
-            int first=HeightFor(g,shown,main,w,fmt);
-            int sub=second?HeightFor(g,original,sourceFont,w,fmt):0;
-            if(first+sub>allowed){
+        entering=false;
+        if(String.IsNullOrEmpty(shown))return;
+        Font main=!speaking?statusFont:CanTranslate?translationFont:sourceFont;
+        Color source=ColorTranslator.FromHtml(preferences.SourceColor);
+        Color primary=!speaking?muted:CanTranslate?ColorTranslator.FromHtml(preferences.TranslationColor):source;
+        int inset=U(18),w=CaptionWidth,space=CaptionSpace;
+        using(var fmt=CaptionFormat()){
+            var current=MeasureCaption(g,fmt,main,shown,speaking?original:null);
+            // Only the active row may be shortened. Always reserve a full
+            // line for each language before sharing the remaining height.
+            if(current.Height>space){
+                int allowed=space-current.Gap;
                 int minFirst=(int)Math.Ceiling(main.GetHeight(g))+2;
-                int minSub=second?(int)Math.Ceiling(sourceFont.GetHeight(g))+2:0;
-                sub=Math.Min(sub,Math.Max(minSub,Math.Min(allowed-minFirst,allowed*sub/(first+sub))));
-                first=Math.Min(first,Math.Max(minFirst,allowed-sub));
-                if(second)sub=Math.Min(allowed-first,HeightFor(g,original,sourceFont,w,fmt));
+                int minSub=current.Sub>0?(int)Math.Ceiling(sourceFont.GetHeight(g))+2:0;
+                int sub=Math.Max(minSub,allowed*current.Sub/(current.Main+current.Sub));
+                current.Main=Math.Min(current.Main,Math.Max(minFirst,allowed-Math.Min(sub,current.Sub)));
+                current.Sub=Math.Min(current.Sub,Math.Max(0,allowed-current.Main));
             }
-            int top=ToolbarHeight+(ClientSize.Height-ToolbarHeight-first-sub-gap)/2;
-            paint.DrawLine(g,shown,main,primary,new RectangleF(inset,top,w,first),fmt);
-            if(second)paint.DrawLine(g,original,sourceFont,sourceColor,new RectangleF(inset,top+first+gap,w,sub),fmt);
+            int start=ToolbarHeight+U(4),top=start+space-current.Height;
+            // Anchor the live row at the bottom of a tall window. A compact
+            // window and status messages retain the centered single-row layout.
+            int minimum=(int)Math.Ceiling(main.GetHeight(g));
+            bool tall=speaking && top-start>=minimum+RowGap;
+            if(!tall)top=start+(space-current.Height)/2;
+            int offset=0;
+            var state=g.Save();
+            g.SetClip(new Rectangle(0,ToolbarHeight,ClientSize.Width,ClientSize.Height-ToolbarHeight));
+            if(tall){
+                int bottom=top-RowGap;
+                for(int i=0;i<captions.History.Count;i++){
+                    var previous=captions.History[i];
+                    var size=MeasureCaption(g,fmt,main,previous.Zh,previous.En);
+                    int y=bottom-size.Height;
+                    // Keep the outgoing row while it crosses the top edge.
+                    // At rest only whole pairs fit, never a stranded source.
+                    if(y<start && (offset==0 || bottom+offset<=start || y+current.Height+RowGap<start))break;
+                    if(i==0 && scrollAt>=0){
+                        double left=Math.Max(0,1-(StreamSegments.Now-scrollAt)/160.0);
+                        offset=(int)Math.Round((current.Height+RowGap)*left*left);
+                        entering=offset>current.Height-minimum/2;
+                    }
+                    int alpha=i==0?224:196;
+                    paint.DrawLine(g,previous.Zh,main,Color.FromArgb(alpha,primary),
+                        new RectangleF(inset,y+offset,w,size.Main),fmt);
+                    if(size.Sub>0)paint.DrawLine(g,previous.En,sourceFont,Color.FromArgb(alpha,source),
+                        new RectangleF(inset,y+offset+size.Main+size.Gap,w,size.Sub),fmt);
+                    bottom=y-RowGap;
+                }
+            }
+            if(offset==0)StopScroll();
+            top+=offset;
+            paint.DrawLine(g,shown,main,primary,new RectangleF(inset,top,w,current.Main),fmt);
+            if(current.Sub>0)paint.DrawLine(g,original,sourceFont,source,
+                new RectangleF(inset,top+current.Main+current.Gap,w,current.Sub),fmt);
+            g.Restore(state);
         }
     }
     void DrawOverlay(Bitmap image)
@@ -212,6 +287,6 @@ sealed partial class Subtitles
         }
         DrawOverlay(surface.Frame);
         surface.Present(Handle,Location);
-        if(pendingPaint!=null){LatencyProbe.Paint(pendingPaint,shown);pendingPaint=null;}
+        if(pendingPaint!=null && !entering){LatencyProbe.Paint(pendingPaint,shown);pendingPaint=null;}
     }
 }

@@ -193,6 +193,10 @@ public sealed partial class CaptionService {
                             translator=new LocalQwen(target.PathName);
                             loaded=target;
                             if(target==Volatile.Read(ref requested)) selected(loaded,null);
+                            // Prepare Qwen before either capture path starts. Its first
+                            // decode can otherwise block several shared-ASR clips.
+                            try{if(Active(epoch))translator.Translate("We should be ready by the time the next train arrives.");}
+                            catch(Exception){LatencyProbe.Note("translation_warmup_error",null,0);}
                         }
                         catch(Exception){
                             var fallback=previous!=null && previous.IsCurrent ? previous : null;
@@ -212,8 +216,6 @@ public sealed partial class CaptionService {
                                 loadedKey=key;
                                 stream.Update(new short[6400],false);
                                 stream.Reset();
-                                try{if(translator!=null && Active(epoch))translator.Translate("Hello.");}
-                                catch(Exception){LatencyProbe.Note("translation_warmup_error",null,0);}
                             }catch(Exception){
                                 if(stream!=null)stream.Dispose();
                                 stream=null;failedKey=key;
@@ -261,11 +263,11 @@ public sealed partial class CaptionService {
     void CaptureSession(int pid,int epoch,LocalQwen translator,string revision,Preferences p,string asr,bool sharing){
         using(var speech=new LazySpeech(sharing?asr:null))
         using(var cancel=CancellationTokenSource.CreateLinkedTokenSource(exit.Token))
-        using(var queue=new BlockingCollection<short[]>(2)){
+        using(var queue=new BlockingCollection<short[]>(p.Mode=="stream"?3:2)){
             var detector=new Utterances(samples=>{
                 if(!Active(epoch))return;
                 if(!queue.TryAdd(samples)){short[] old; queue.TryTake(out old);queue.TryAdd(samples);}
-            });
+            },p.Mode=="stream");
             current=detector;
             var t=new Thread(new ThreadStart(delegate{
                 try {ChromeAudio.Capture(pid,detector.Append,cancel.Token);}
@@ -300,7 +302,7 @@ public sealed partial class CaptionService {
                     if(text.Length==0)continue;
                     var step=new SpeechStep{Segment=StreamSegments.NewId(),Final=true,Epoch=epoch};
                     var last=new TranslationState();
-                    foreach(var phrase in new CaptionPhrases().Read(step,text,p.Source,p.Mode=="balanced"))
+                    foreach(var phrase in new CaptionPhrases().Read(step,text,p.Source,p.Mode!="sentence"))
                         RenderPhrase(phrase,translator,p,last,null);
                 }
             }finally{

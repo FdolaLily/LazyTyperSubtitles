@@ -90,14 +90,19 @@ internal sealed class CaptionQueue
     {
         internal string Zh,En;
         internal SpeechStep Step;
+        internal long ShownAt;
+        internal bool Scroll;
     }
-    readonly List<Frame> pending=new List<Frame>(2);
+    readonly List<Frame> pending=new List<Frame>(3);
+    // Newest first. Keep the text, never the audio, so resizing or toggling
+    // bilingual display can reflow earlier lines without another translation.
+    readonly List<Frame> history=new List<Frame>();
+    internal IReadOnlyList<Frame> History {get{return history;}}
     Frame visible;
     string mode="balanced";
     int hold;
-    long shownAt;
     bool cancelled;
-    public void Reset(){pending.Clear();visible=null;shownAt=0;cancelled=false;}
+    public void Reset(){pending.Clear();history.Clear();visible=null;cancelled=false;}
 
     public void Configure(string mode,int holdMs)
     {
@@ -123,20 +128,24 @@ internal sealed class CaptionQueue
         var frame=new Frame {Zh=zh,En=en,Step=step};
         if(slot>=0){pending[slot]=frame;return;}
         // A delayed decode can deliver several completed phrases together.
-        // Allow one extra slot for that burst, only with automatic pacing.
-        int limit=mode=="balanced" && hold==0 && step.Complete &&
-            pending.Count>=2 && pending.TrueForAll(p=>p.Step.Complete && p.Step.Segment==step.Segment) ? 3 : 2;
+        // Never let a newer preview push a completed phrase out of the queue.
+        int limit=hold==0 && (mode=="stream" || (mode=="balanced" && step.Complete &&
+            pending.Count>=2 && pending.TrueForAll(p=>p.Step.Complete && p.Step.Segment==step.Segment))) ? 3 : 2;
         while(pending.Count>=limit){
-            if(mode=="balanced" && !step.Complete && pending.TrueForAll(p=>p.Step.Complete))return;
-            LatencyProbe.Note("display_overrun",pending[0].Step,0);
-            pending.RemoveAt(0);
+            int drop=pending.FindIndex(p=>!p.Step.Complete);
+            if(drop<0){
+                if(!step.Complete)return;
+                drop=0;
+            }
+            LatencyProbe.Note("display_overrun",pending[drop].Step,0);
+            pending.RemoveAt(drop);
         }
         pending.Add(frame);
     }
 
     static bool SamePart(SpeechStep a,SpeechStep b)
     {
-        return a.Segment==b.Segment && a.Part==b.Part;
+        return a.Epoch==b.Epoch && a.Segment==b.Segment && a.Part==b.Part;
     }
     static bool Same(Frame a, Frame b)
     {
@@ -144,18 +153,40 @@ internal sealed class CaptionQueue
             a.Zh.TrimEnd('。','.')==b.Zh.TrimEnd('。','.') &&
             String.Equals(a.En.TrimEnd('。','.'),b.En.TrimEnd('。','.'),StringComparison.OrdinalIgnoreCase);
     }
+    static int ReadingTime(Frame frame)
+    {
+        int length=frame.Zh.TrimEnd('。','，','！','？','…','.','!','?').Length;
+        return Math.Min(1400,800+Math.Max(0,length-3)*30);
+    }
     int Duration()
     {
         if(hold!=0)return hold;
-        if(mode=="stream")return 200;
         // When continuous speech is already a phrase ahead, use the short
         // end of the reading range instead of letting whole lines queue up.
         if(mode=="balanced" && pending.Count>0 && pending[0].Step.Complete &&
             !SamePart(visible.Step,pending[0].Step) &&
             (visible.Step.PhraseEnd || visible.Step.Part>0 || pending[0].Step.PhraseEnd))return 800;
-        // Keep the original 0.8–1.4 s range for balanced and final-only lines.
-        int length=visible.Zh.TrimEnd('。','，','！','？','…','.','!','?').Length;
-        return Math.Min(1400,800+Math.Max(0,length-3)*30);
+        return ReadingTime(visible);
+    }
+
+    // A stream can revise its current line quickly. Across a boundary the
+    // reading time is spent either on that line or above the incoming one.
+    // A wrapping revision must also leave room for still-recent captions.
+    bool Ready(Frame next,long now,bool archive,Func<Frame,int> height,int space)
+    {
+        long age=now-visible.ShownAt;
+        if(hold!=0 || (mode!="stream" && !archive))return age>=Duration();
+        if(age<200)return false;
+        if(age>=1400)return true;
+        bool reading=!cancelled && !SamePart(visible.Step,next.Step) && age<Duration();
+        if(reading && !archive)return false;
+        int oldest=history.FindLastIndex(f=>now-f.ShownAt<ReadingTime(f));
+        if(!reading && oldest<0)return true;
+        if(height==null)return !reading;
+        space-=height(next);
+        if(archive)space-=height(visible);
+        for(int i=0;i<=oldest && space>=0;i++)space-=height(history[i]);
+        return space>=0;
     }
 
     // Called only if the UI should clear captions during silence. A live
@@ -165,12 +196,13 @@ internal sealed class CaptionQueue
         if(visible==null || pending.Count!=0)return false;
         int timeout=Duration();
         if(!visible.Step.Complete && !cancelled)timeout=Math.Max(6000,timeout);
-        if(now-shownAt<timeout)return false;
+        if(now-visible.ShownAt<timeout)return false;
+        if(hold==0 && history.Exists(f=>now-f.ShownAt<ReadingTime(f)))return false;
         Reset();
         return true;
     }
 
-    public Frame Take(long now)
+    public Frame Take(long now,Func<Frame,int> height=null,int space=0)
     {
         while(pending.Count!=0){
             var frame=pending[0];
@@ -184,11 +216,17 @@ internal sealed class CaptionQueue
             }
             // Recompute against the original start so changing settings while
             // a subtitle is on screen takes effect without restarting its clock.
-            if(visible!=null && now-shownAt<Duration())return null;
+            bool archive=visible!=null && visible.Step.Complete && !cancelled && !SamePart(visible.Step,frame.Step);
+            if(visible!=null && !Ready(frame,now,archive,height,space))return null;
+            if(archive){
+                history.Insert(0,visible);
+                if(history.Count>64)history.RemoveAt(history.Count-1);
+                frame.Scroll=true;
+            }
             pending.RemoveAt(0);
             visible=frame;
             cancelled=false;
-            shownAt=now;
+            frame.ShownAt=now;
             return frame;
         }
         return null;

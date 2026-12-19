@@ -110,7 +110,7 @@ internal sealed partial class CaptionSettings : Form
     {
         seconds.Enabled=!automatic.Checked;
         durationHint.Text=!automatic.Checked?"秒  ·  0.1 至 8 秒":
-            values.Mode=="stream"?"流式约 0.2 秒":values.Mode=="balanced"?"平衡约 0.8 至 1.4 秒":"按整句长度调整";
+            values.Mode=="stream"?"换句约 0.8 至 1.4 秒":values.Mode=="balanced"?"平衡约 0.8 至 1.4 秒":"按整句长度调整";
     }
     void Hint(Control control,string text)
     {
@@ -190,9 +190,9 @@ internal sealed partial class CaptionSettings : Form
         LabelAt("显示模式",24,15,118);
         var explanation=LabelAt("",24,84,476,true);
         Action explainMode=delegate{
-            explanation.Text=values.ShareAsr && canShare?"共用听写仅显示定稿，无流式预览。":
+            explanation.Text=values.ShareAsr && canShare?"共用听写仅显示定稿，无流式预览。可在“后台”关闭共用。":
                 !streaming?"分段听写仅显示定稿。":
-                values.Mode=="stream"?"实时更新，可修订。":
+                values.Mode=="stream"?"同句实时修订。拉高浮窗可同时阅读前几句。":
                 values.Mode=="balanced"?"按短语更新。":"仅显示整句定稿。";
             Duration();
         };
@@ -208,6 +208,7 @@ internal sealed partial class CaptionSettings : Form
         Place(new Panel{BackColor=Surface},24,263,474,1);
         LabelAt("最短停留",24,282,92);
         Check(automatic,"自动",values.HoldMs==0,135,280,80);
+        Hint(automatic,"按句长调整阅读时间。浮窗够高时，上一句会向上滚动，下一句可提前显示。");
         seconds.AccessibleName="最短停留秒数";seconds.DecimalPlaces=1;seconds.Increment=.1M;
         seconds.Minimum=.1M;seconds.Maximum=8M;seconds.Value=values.HoldMs==0?1M:values.HoldMs/1000M;
         seconds.TextAlign=HorizontalAlignment.Center;seconds.BackColor=Surface;seconds.ForeColor=Ink;

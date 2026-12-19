@@ -15,7 +15,7 @@ internal sealed class CaptionPhrases
     int offset,part;
     internal bool HasParts { get { return part!=0; } }
 
-    internal IEnumerable<Phrase> Read(SpeechStep step,string raw,string source,bool split)
+    internal IEnumerable<Phrase> Read(SpeechStep step,string raw,string source,bool split,string preview=null)
     {
         string tail=raw.Length>offset?raw.Substring(offset):"";
         if(split){
@@ -26,6 +26,10 @@ internal sealed class CaptionPhrases
                 tail=tail.Substring(cut);
             }
         }
+        // A streaming draft may extend the last word or start another one.
+        // Only use it for the open tail, never to decide a committed boundary.
+        if(!step.Final && preview!=null && raw.Length>=offset && preview.StartsWith(raw,StringComparison.Ordinal))
+            tail=preview.Substring(offset);
         yield return new Phrase{Step=part==0?step:step.ForPart(part,false),Text=tail};
     }
 

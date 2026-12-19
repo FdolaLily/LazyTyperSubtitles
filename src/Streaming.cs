@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Text.RegularExpressions;
 
@@ -25,6 +26,18 @@ public sealed partial class CaptionService
         catch(Exception){LatencyProbe.Note("gate_unavailable",null,0);return null;}
     }
 
+    // Each step contains all samples since the previous final. While the
+    // worker was translating, newer steps may have covered this entire draft.
+    static SpeechStep LatestStep(SpeechStep step,BlockingCollection<SpeechStep> steps)
+    {
+        SpeechStep next;
+        while(!step.Final && steps.TryTake(out next)){
+            LatencyProbe.Note("preview_dropped",step,0);
+            step=next;
+        }
+        return step;
+    }
+
     void StreamSession(int pid,int epoch,R2Decoder recognizer,LocalQwen translator,R2Files model,Preferences p)
     {
         using(var gate=OpenGate())
@@ -32,6 +45,7 @@ public sealed partial class CaptionService
         using(var steps=new BlockingCollection<SpeechStep>(16))
         {
             bool english=p.Source=="en" || p.Source=="auto";
+            bool streaming=p.Mode=="stream";
             var race=new RacingContext();
             var detector=new StreamSegments(step=>{
                 if(!Active(epoch))return;
@@ -75,7 +89,8 @@ public sealed partial class CaptionService
                     SpeechStep step;
                     if(!steps.TryTake(out step,40))continue;
                     // Drop stale previews, never a final that is still current.
-                    if(!step.Final && steps.Count>0 && StreamSegments.Now-step.Captured>225)continue;
+                    if(streaming)step=LatestStep(step,steps);
+                    else if(!step.Final && steps.Count>0 && StreamSegments.Now-step.Captured>225)continue;
                     if(segment!=step.Segment){
                         recognizer.Reset(p.Source,p.Mode=="balanced",race.Begin(step.Start));segment=step.Segment;
                         phrases=new CaptionPhrases();last=new TranslationState();
@@ -84,22 +99,30 @@ public sealed partial class CaptionService
                     step.Samples=null;
                     step.AsrDone=StreamSegments.Now;
                     if(!Active(epoch))break;
-                    if(!step.Final && (p.Mode=="sentence" || (steps.Count>0 && step.AsrDone-step.Captured>225)))continue;
-                    // The first preview can include a provisional token. Only
-                    // stable text is allowed to advance the phrase cursor.
+                    if(!step.Final && (p.Mode=="sentence" || (!streaming && steps.Count>0 && step.AsrDone-step.Captured>225)))continue;
                     string preview=recognizer.Preview;
                     string detected=recognizer.Language;
                     if(!step.Final && p.Mode=="balanced" && english && last.Text.Length==0 &&
                         step.Continuous && step.AsrDone-step.Start<1250 && Regex.Matches(preview,@"\S+").Count<4 &&
                         SpeechCleanup.Language(preview,CaptionLanguages.PhraseSource(p.Source,detected,preview))=="en")continue;
-                    bool provisional=!step.Final && (p.Mode=="stream" ||
-                        (!phrases.HasParts && last.Text.Length==0 && Regex.Matches(preview,@"\S+").Count<=6));
+                    bool provisional=!step.Final && p.Mode=="balanced" &&
+                        !phrases.HasParts && last.Text.Length==0 && Regex.Matches(preview,@"\S+").Count<=6;
                     string raw=TrimRecognition(provisional?preview:stable);
+                    string draft=streaming && !step.Final?TrimRecognition(preview):null;
                     string source=CaptionLanguages.PhraseSource(p.Source,detected,raw);
                     if(step.Final && source=="en" && p.Mode=="balanced")race.End(step.LastVoice,raw);
-                    if(raw.Length>0)LatencyProbe.Note("words",step,raw.Length);
-                    foreach(var phrase in phrases.Read(step,raw,source,p.Mode=="balanced" && !provisional))
+                    int length=(draft??raw).Length;
+                    if(length>0)LatencyProbe.Note("words",step,length);
+                    foreach(var phrase in phrases.Read(step,raw,source,p.Mode!="sentence" && !provisional,draft)){
+                        // A split can itself take time to translate. Prefer a
+                        // waiting final, but don't starve previews on slower CPUs.
+                        if(streaming && !phrase.Step.Complete && steps.Count>0){
+                            long now=StreamSegments.Now;
+                            if(steps.Any(s=>s.Final) ||
+                                (now-step.Captured>225 && last.Text.Length!=0 && now-last.Updated<800))continue;
+                        }
                         RenderPhrase(phrase,translator,p,last,detected);
+                    }
                 }
             }
             finally{
@@ -139,7 +162,7 @@ public sealed partial class CaptionService
             if(last.Text.Length!=0 && step.Captured-step.LastVoice>=96)return;
             int hold=options.HoldMs;
             long elapsed=step.AsrDone-last.Updated;
-            if(step.Part>0 && last.Text.Length==0 && elapsed<(hold==0?800:hold))return;
+            if(p.Mode=="balanced" && step.Part>0 && last.Text.Length==0 && elapsed<(hold==0?800:hold))return;
             text=PhrasePacer.Draft(text,last.Text,step.AsrDone-step.Start,elapsed,p.Mode,source,hold);
             if(String.IsNullOrEmpty(text))return;
         }

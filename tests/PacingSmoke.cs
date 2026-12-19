@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -129,9 +130,114 @@ internal static class PacingSmoke
             finals[1].Samples.Count(x=>x==1000)==10*512,
             "only the last 64 ms precede new audio after a hard cut");
     }
+    static void CheckSharedSpeech()
+    {
+        var clips=new List<short[]>();
+        var fast=new Utterances(clips.Add,true);
+        var standard=new Utterances(clips.Add);
+        var speech=Enumerable.Repeat((short)1800,160*155).ToArray();
+        fast.Append(speech);
+        standard.Append(speech);
+        fast.Append(new short[160*13]);
+        standard.Append(new short[160*13]);
+        Check(clips.Count==0,"shared stream waits for a real pause");
+        fast.Append(new short[160]);
+        standard.Append(new short[160]);
+        Check(clips.Count==1 && clips[0].Take(speech.Length).SequenceEqual(speech),
+            "shared stream submits at a short pause before other modes");
+        standard.Append(new short[160*11]);
+        Check(clips.Count==2 && clips[1].Length==160*180,"balanced shared timing stays unchanged");
+        clips.Clear();
+        var continuous=Enumerable.Range(0,160*400).Select(i=>(short)(1500+i%300)).ToArray();
+        fast.Append(continuous);
+        Check(clips.Count==1 && clips[0].Length<=160*205,"bound the wait for continuous shared speech");
+        fast.Append(new short[160*48]);
+        Check(clips.Count==2 && clips.SelectMany(x=>x).Take(continuous.Length).SequenceEqual(continuous),
+            "carry the soft-cut remainder over without dropping or duplicating samples");
+    }
+
+    static void CheckStreamingPhrases()
+    {
+        var phrases=new CaptionPhrases();
+        const string first="Take the next exit. ";
+        var preview=phrases.Read(Step(1,false),"Take the next exit","en",true,first+"Turn").Single();
+        Check(!phrases.HasParts && !preview.Step.Complete && preview.Text==first+"Turn",
+            "provisional punctuation cannot advance the stream");
+        var split=phrases.Read(Step(1,false),first+"Turn","en",true,first+"Turn left").ToArray();
+        Check(split.Length==2 && split[0].Step.PhraseEnd && split[0].Text==first.TrimEnd() &&
+            split[1].Step.Part==1 && !split[1].Step.Complete && split[1].Text=="Turn left",
+            "commit stable words and keep the latest provisional tail");
+        var revised=phrases.Read(Step(1,false),first+"Turn","en",true,first+"Turn right").Single();
+        Check(revised.Step.Part==1 && revised.Text=="Turn right","revise only the open tail");
+        Check(phrases.Read(Step(1,false),"","en",true,first).Single().Text=="" &&
+            phrases.Read(Step(1,false),first+"Turn","en",true,"Other words").Single().Text=="Turn",
+            "ignore truncated or unrelated hypotheses without rewinding");
+        var end=phrases.Read(Step(1,true),first+"Turn right. Keep going.","en",true).ToArray();
+        Check(end.Length==2 && end[0].Step.Part==1 && end[0].Step.PhraseEnd && end[0].Text=="Turn right." &&
+            end[1].Step.Part==2 && end[1].Step.Final && end[1].Text=="Keep going.",
+            "fast final preserves each remaining phrase exactly once");
+        var chinese=new CaptionPhrases().Read(Step(2,false),"前方有车。请","zh",true,"前方有车。请减速").ToArray();
+        Check(chinese.Length==2 && chinese[0].Text=="前方有车。" && chinese[1].Text=="请减速",
+            "Chinese stable boundary and draft without spaces");
+        CaptionService.CheckStreamProcessing(Check);
+    }
+
+    static void CheckRolling()
+    {
+        Func<CaptionQueue.Frame,int> height=f=>f.Zh.Length>4?2:1;
+        var q=new CaptionQueue();
+        q.Configure("stream",0);
+        q.Offer("开","Start",Step(1,false));
+        q.Take(0);
+        q.Offer("开始","Begin",Step(1,false));
+        Check(q.Take(199)==null && q.Take(200).Zh=="开始","stream revises in place after 200 ms");
+        q.Offer("出发","Go",Step(1,true));
+        Check(q.Take(400).Zh=="出发" && q.History.Count==0,"a revised final replaces every partial");
+        q.Offer("直行","Straight",Step(2,false));
+        Check(q.Take(600,height,1)==null && q.Take(1199,height,1)==null,
+            "compact window gives a completed line its reading time");
+        var next=q.Take(1199,height,2);
+        Check(next.Scroll && q.History.Count==1 && q.History[0].Zh=="出发" && q.History[0].En=="Go",
+            "expanding the window releases the next draft with its predecessor intact");
+        q.Offer("向前直行","Straight ahead",Step(2,true));
+        Check(!q.Take(1399,height,2).Scroll && q.History.Count==1,"revision does not scroll");
+        q.Offer("左转","Left",Step(3,false));
+        Check(q.Take(1599,height,2).Scroll,"two rows let a new phrase start early");
+        q.Offer("前方路口左转","Turn left ahead",Step(3,false));
+        Check(q.Take(1799,height,2)==null && q.Take(2228,height,2)==null &&
+            q.Take(2229,height,2).Zh=="前方路口左转","wrapping cannot evict a fresh final too early");
+        q.Offer("","",Step(3,true));
+        q.Offer("到了","Here",Step(4,true));
+        Check(q.Take(2600,height,3).Zh=="到了" && q.History.Count==2,"cancelled preview is never archived");
+        Check(!q.Expire(3399) && q.Expire(3400) && q.History.Count==0,"silence clears the whole stack");
+
+        var burst=Step(5,true);
+        for(int i=0;i<3;i++)q.Offer(i.ToString(),"",burst.ForPart(i,i!=2));
+        q.Offer("草稿","",Step(6,false));
+        Check(q.Take(4000).Zh=="0" && q.Take(4200,height,2).Zh=="1" && q.Take(4400,height,2)==null &&
+            q.Take(4800,height,2).Zh=="2","a third phrase cannot scroll the first off before 800 ms");
+        Check(q.History.Count==2 && q.History[0].Zh=="1" && q.History[1].Zh=="0",
+            "store completed parts in reverse chronological order");
+        q.Reset();
+        Check(q.History.Count==0 && q.Take(6000)==null,"reset removes history and pending drafts");
+        q.Configure("stream",1500);
+        q.Offer("甲","",Step(7,true));q.Take(6000);
+        q.Offer("乙","",Step(8,true));
+        Check(q.Take(7499,height,8)==null && q.Take(7500,height,8).Zh=="乙",
+            "manual hold remains authoritative on a tall overlay");
+        for(int i=9;i<100;i++){
+            q.Offer(i.ToString(),"",Step(i,true));
+            q.Take(i*1600);
+        }
+        Check(q.History.Count==64 && q.History[0].Zh=="98","bounded caption history drops the oldest first");
+    }
+
     static void Main()
     {
         CheckPhrases();
+        CheckSharedSpeech();
+        CheckStreamingPhrases();
+        CheckRolling();
         CheckBoundaries();
         Check(!PhrasePacer.Ready("We have the","",620,0),"hanging article");
         Check(!PhrasePacer.Ready("Norris leads by 0.5","",760,0),"wait for time unit");
@@ -210,9 +316,10 @@ internal static class PacingSmoke
         q.Offer("late","",Step(8,false));
         Check(q.Take(205)==null,"stale draft cannot undo final");
         q.Offer("","Wait",Step(9,true));
-        Check(q.Take(205).Zh=="Wait","secondary-only source becomes primary");
+        Func<CaptionQueue.Frame,int> line=row=>1;
+        Check(q.Take(205,line,2).Zh=="Wait","secondary-only source becomes primary");
         q.Offer("Stop","",Step(10,false));
-        Check(q.Take(404)==null && q.Take(405).Zh=="Stop","stream auto hold 200 ms");
+        Check(q.Take(404,line,3)==null && q.Take(405,line,3).Zh=="Stop","stream can advance with space for three lines");
         q.Configure("balanced",8000);
         q.Offer("停一下","Stop please",Step(10,true));
         Check(q.Take(8404)==null,"apply longer hold to already displayed line");
@@ -240,13 +347,13 @@ internal static class PacingSmoke
         q.Offer("preview","",Step(17,false));
         q.Offer("next","",Step(18,true));
         q.Offer("final","",Step(17,true));
-        Check(q.Take(8220).Zh=="final" && q.Take(8420).Zh=="next","late final replaces draft in place");
+        Check(q.Take(8220,line,2).Zh=="final" && q.Take(8420,line,3).Zh=="next","late final replaces draft in place");
         q.Offer("new","",Step(19,true));
         q.Configure("balanced",0);
         Check(q.Take(8800)==null,"mode change updates hold");
         q.Configure("stream",0);
-        Check(q.Take(8800).Zh=="new","shorter automatic hold applied now");
-        Check(!q.Expire(8999) && q.Expire(9000) && !q.Expire(9001),"clear final exactly once at hold boundary");
+        Check(q.Take(8800,line,4).Zh=="new","stream caption scrolls into available space");
+        Check(!q.Expire(9599) && q.Expire(9600) && !q.Expire(9601),"clear final exactly once at hold boundary");
         q.Offer("A","",Step(20,true));
         q.Take(10000);
         q.Offer("B","",Step(21,true));
@@ -258,11 +365,11 @@ internal static class PacingSmoke
         q.Take(13000);
         Check(!q.Expire(13200),"active preview stays until confirmed");
         q.Offer("等。","",Step(22,true));
-        Check(q.Take(13300)==null && q.Expire(13300),"identical final starts no new clock");
+        Check(q.Take(13300)==null && !q.Expire(13799) && q.Expire(13800),"identical final starts no new clock");
         q.Offer("preview","",Step(23,false));
         q.Take(14000);
         q.Offer("","",Step(23,true));
-        Check(!q.Expire(14199) && q.Expire(14200),"cancelled preview expires after hold");
+        Check(!q.Expire(14919) && q.Expire(14920),"cancelled preview expires after hold");
         q.Offer("lost","",Step(24,false));
         q.Take(15000);
         Check(!q.Expire(20999) && q.Expire(21000),"orphan preview expires after six seconds");
@@ -271,5 +378,32 @@ internal static class PacingSmoke
         q.Take(22000);
         Check(!q.Expire(29999) && q.Expire(30000),"orphan timeout respects longer hold");
         Console.WriteLine("Phrase pacing: {0} passed.",checks);
+    }
+}
+
+public sealed partial class CaptionService
+{
+    internal static void CheckStreamProcessing(Action<bool,string> check)
+    {
+        using(var steps=new BlockingCollection<SpeechStep>()){
+            var first=new SpeechStep{Segment=1,Final=true};
+            var latest=new SpeechStep{Segment=2};
+            steps.Add(new SpeechStep{Segment=1});
+            steps.Add(first);
+            steps.Add(new SpeechStep{Segment=2});
+            steps.Add(latest);
+            check(LatestStep(new SpeechStep{Segment=1},steps)==first && steps.Count==2 &&
+                LatestStep(steps.Take(),steps)==latest && steps.Count==0,
+                "skip redundant cumulative samples but stop at the first audio final");
+        }
+        var service=new CaptionService(null,null,null);
+        var p=new Preferences{Mode="stream",Source="en",Target="original",Filter="off"};
+        var last=new TranslationState();
+        var shown=new List<string>();
+        service.Present=(text,raw,step)=>shown.Add(text);
+        foreach(var phrase in new CaptionPhrases().Read(new SpeechStep(),"Go now. Stay","en",true,"Go now. Stay safe"))
+            service.RenderPhrase(phrase,null,p,last,"English");
+        check(shown.SequenceEqual(new[]{"Go now.","Stay safe"}),"new stream draft need not wait for the balanced interval");
+        service.Stop();
     }
 }

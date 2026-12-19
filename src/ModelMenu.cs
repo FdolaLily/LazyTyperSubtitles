@@ -67,13 +67,18 @@ sealed partial class Subtitles
             return;
         }
         ModelSources.AsrFolder=folder;preferences.AsrPath=folder;
-        captions.Reset();pendingPaint=null;
-        service.RefreshModels();Save();
+        RefreshRecognition();Save();
     }
     void Rescan()
     {
         var next=TranslationModel.Preferred(preferences.ModelPath);
         if(next!=null && (choice==null || !choice.IsCurrent))Choose(next);
+        RefreshRecognition();
+    }
+    void RefreshRecognition()
+    {
+        captions.Reset();pendingPaint=null;
+        if(speaking){shown=original="";speaking=false;LayoutLines();}
         service.RefreshModels();
     }
 }

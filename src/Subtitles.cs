@@ -135,7 +135,7 @@ sealed partial class Subtitles : Form
         VisibleChanged+=delegate{
             if(exiting || Disposing)return;
             if(pendingStart!=null)anim.Interval=Visible?50:350;
-            if(!Visible)SetToolbarVisible(false);
+            if(!Visible){StopScroll();SetToolbarVisible(false);}
             else TrackToolbar(PointToClient(Cursor.Position),StreamSegments.Now);
             SyncSleep(service.Sleeping);
             service.SetHidden(!Visible);
@@ -151,7 +151,8 @@ sealed partial class Subtitles : Form
             // Empty space between glyphs is click-through and sends no MouseMove.
             if(Visible)TrackToolbar(PointToClient(Cursor.Position),StreamSegments.Now);
             SyncSleep(service.Sleeping);
-            ShowNextCaption();
+            if(scrollAt>=0)drawPending=true;
+            ShowNextCaption(StreamSegments.Now);
             LatencyProbe.Tick();
             if(mode!=service.Recognition){mode=service.Recognition;UpdateModel();}
             int v=paused?0:service.Meter;
@@ -342,21 +343,21 @@ sealed partial class Subtitles : Form
         OnUI(delegate{
             if(paused || !service.Current(stamp.Epoch))return;
             captions.Offer(zh,raw,stamp);
-            ShowNextCaption();
+            ShowNextCaption(StreamSegments.Now);
         });
     }
-    void ShowNextCaption()
+    void ShowNextCaption(long now)
     {
-        var frame=captions.Take(StreamSegments.Now);
+        var frame=captions.Take(now,CaptionCost,CaptionSpace+RowGap);
         if(frame==null){
-            if(!preferences.KeepLast && captions.Expire(StreamSegments.Now)){
+            if(!preferences.KeepLast && captions.Expire(now)){
                 pendingPaint=null;shown=original="";speaking=false;LayoutLines();
             }
             return;
         }
         shown=frame.Zh;original=frame.En;speaking=true;
         pendingPaint=frame.Step;
-        LayoutLines();
+        LayoutLines(frame.Scroll);
     }
     void Publish(string zh,string raw,bool ok)
     {
@@ -384,7 +385,7 @@ sealed partial class Subtitles : Form
         bilingual.Enabled=toolbarVisible && CanTranslate;
         SyncToggle(bilingual,Bilingual,!CanTranslate?"仅原文，双语不可用":Bilingual?"关闭双语显示":"开启双语显示");
     }
-    void LayoutLines()
+    void LayoutLines(bool scroll=false)
     {
         if(sourceFont==null)return;
         var min=MinimumOverlay();
@@ -395,6 +396,11 @@ sealed partial class Subtitles : Form
         }
         LayoutToolbar();
         AccessibleName=shown+(Bilingual?" "+original:"");
+        StopScroll();
+        if(scroll && Visible && anim.Enabled && SystemInformation.IsMenuAnimationEnabled){
+            scrollAt=StreamSegments.Now;
+            anim.Interval=16;
+        }
         PaintOverlay();
     }
 }

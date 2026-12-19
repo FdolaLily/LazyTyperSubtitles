@@ -9,12 +9,13 @@ sealed class Utterances {
     readonly List<short[]> frames=new List<short[]>();
     readonly List<double> levels=new List<double>();
     readonly Action<short[]> output;
+    readonly bool stream;
     int used, speaking, quiet;
     short[] part=new short[N];
     double reference=160;
     readonly Stopwatch last=Stopwatch.StartNew();
     public volatile int Meter;
-    public Utterances(Action<short[]> send){output=send;}
+    public Utterances(Action<short[]> send,bool streaming=false){output=send;stream=streaming;}
     public void Append(short[] pcm){
         lock(frames){
             last.Restart();
@@ -28,7 +29,7 @@ sealed class Utterances {
     }
     public void FlushSilence(){
         lock(frames){
-            if(last.ElapsedMilliseconds<380)return;
+            if(last.ElapsedMilliseconds<(stream?240:380))return;
             if(speaking>=13) Emit(frames.Count);
             Reset(); Meter=0;
         }
@@ -46,16 +47,21 @@ sealed class Utterances {
         int count=frames.Count;
         if(speaking==0){if(count>15){frames.RemoveAt(0);levels.RemoveAt(0);}return;}
         if(quiet>55 && speaking<13){Reset();return;}
-        if(speaking>=13 && (quiet>=48 || count>=148 && quiet>=25 ||
-             count>=245 && quiet>=14 || count>=325 && quiet>=7)){
+        // The shared recognizer only returns finals. In stream mode submit
+        // earlier at a natural break, keeping a longer pause for short replies.
+        int pause=stream ? (count>=180?9:count>=140?14:24) :
+            (count>=325?7:count>=245?14:count>=148?25:48);
+        if(speaking>=13 && quiet>=pause){
             Emit(count);return;
         }
-        if(count>=410){
+        if(count>=(stream?220:410)){
             // Continuous speech or background music. Cut at the softest
             // 50 ms span near the end, and carry the rest into the next clip.
-            int cut=count-3;
+            // With shorter streaming windows, leave at least 150 ms for
+            // the next clip so a trailing syllable can pass the speech gate.
+            int cut=count-(stream?15:3);
             double best=double.MaxValue;
-            for(int i=count-3;i>=count-72;--i){
+            for(int i=cut;i>=count-72;--i){
                 double v=levels[i-2]+levels[i-1]+levels[i]+levels[i+1]+levels[i+2];
                 if(v<best){best=v;cut=i;}
             }

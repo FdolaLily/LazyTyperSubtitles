@@ -48,32 +48,40 @@ class StreamingSmoke
         return steps;
     }
 
-    static void CheckFastLoop(R2Decoder decoder)
+    static void CheckFastLoop(R2Decoder decoder,bool balanced)
     {
         var audio=SpeechSmoke.MakeClip("Hamilton takes the lead and Norris is closing the gap on fresh tyres as they head down the straight into turn one",5);
         int start=Array.FindIndex(audio,x=>Math.Abs((int)x)>90);
         int end=Array.FindLastIndex(audio,x=>Math.Abs((int)x)>90);
         var lap=audio.Skip(Math.Max(0,start-240)).Take(end-start+480).ToArray();
-        var steps=Detect(lap.Concat(lap).Concat(lap).ToArray(),true);
+        var steps=Detect(lap.Concat(lap).Concat(lap).ToArray(),balanced);
         var lines=new List<string>();
+        int early=0;
         foreach(var group in steps.GroupBy(s=>s.Segment)){
-            decoder.Reset("en",true,true);
+            decoder.Reset("en",balanced,balanced);
             var phrases=new CaptionPhrases();
             var segment=new List<string>();
             string stable="";
             foreach(var step in group){
                 string next=Regex.Replace(decoder.Update(step.Samples,step.Final),@"\s+"," ").Trim();
                 if(!next.StartsWith(stable,StringComparison.Ordinal) || next.Contains("Hot words"))
-                    throw new InvalidOperationException("Balanced ASR revised committed text or echoed vocabulary.");
+                    throw new InvalidOperationException("ASR revised committed text or echoed vocabulary.");
                 stable=next;
-                foreach(var phrase in phrases.Read(step,stable,"en",true))
-                    if(phrase.Step.Complete && phrase.Text.Length!=0)segment.Add(phrase.Text);
+                string preview=balanced?null:Regex.Replace(decoder.Preview,@"\s+"," ").Trim();
+                foreach(var phrase in phrases.Read(step,stable,"en",true,preview)){
+                    if(phrase.Step.Complete && phrase.Text.Length!=0){
+                        segment.Add(phrase.Text);
+                        if(!step.Final)early++;
+                    }else if(!balanced && !step.Final && (String.Join(" ",segment)+" "+phrase.Text).Trim()!=preview)
+                        throw new InvalidOperationException("Stream draft lost or repeated part of the preview.");
+                }
             }
             if(String.Join(" ",segment)!=stable)throw new InvalidOperationException("Lost or duplicated ASR text after splitting.");
             lines.AddRange(segment);
         }
-        Console.WriteLine("Balanced fast loop x3 ({0} ms each), {1} windows, {2} phrases: {3}",
-            lap.Length/16,steps.Count(s=>s.Final),lines.Count,String.Join(" / ",lines));
+        Console.WriteLine("{0} fast loop x3 ({1} ms each), {2} windows, {3} phrases ({4} early): {5}",
+            balanced?"Balanced":"Stream",lap.Length/16,steps.Count(s=>s.Final),lines.Count,early,String.Join(" / ",lines));
+        if(!balanced && early==0)throw new InvalidOperationException("No stream phrase committed before the audio final.");
         if(lines.Count<5 || lines.Any(s=>s.Split(' ').Length>14) ||
             lines.Count(s=>Regex.IsMatch(s,@"(?i)\b(?:lead|gap)\b"))<3 ||
             lines.Count(s=>Regex.IsMatch(s,@"(?i)\bturn (?:one|1)\b"))<2)
@@ -127,7 +135,8 @@ class StreamingSmoke
         {
             CheckClip(decoder,english,"en",false);
             CheckClip(decoder,english,"auto",false);
-            CheckFastLoop(decoder);
+            CheckFastLoop(decoder,true);
+            CheckFastLoop(decoder,false);
             if(chinese==null)Console.WriteLine("SKIP Chinese cases: no installed Chinese voice.");
             else {
                 var steps=Detect(chinese);

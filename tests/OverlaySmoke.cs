@@ -256,6 +256,90 @@ sealed partial class Subtitles
         AssertOverlay(bilingual.Active && bilingual.Enabled,"Restore the bilingual choice after a language switch");
         Hide();
     }
+    int PaintedLines()
+    {
+        var frame=surface.Frame;
+        int lines=0,last=-10;
+        for(int y=0;y<frame.Height;y++){
+            for(int x=U(18);x<frame.Width-U(18);x++){
+                var c=frame.GetPixel(x,y);
+                if(c.A<100 || c.G<120 || c.B<120)continue;
+                if(y<ToolbarHeight)throw new InvalidOperationException("Caption ink above the panel");
+                if(y-last>3)lines++;
+                last=y;
+                break;
+            }
+        }
+        return lines;
+    }
+    void CheckScrolling(string[] previews)
+    {
+        var style=new Preferences{Mode="stream",AutoHideBackground=false,BackgroundTransparency=12};
+        ConfigureSettings(style);
+        Bounds=new Rectangle(-12000,-12000,U(820),U(280));
+        Show();
+        SetToolbarVisible(false);
+        LayoutLines();
+        var first=new SpeechStep{Segment=30,Final=true};
+        captions.Offer("雨越下越大了。","The rain is getting heavier.",first.ForPart(0,true));
+        ShowNextCaption(0);
+        captions.Offer("车队准备","The team is ready",new SpeechStep{Segment=30,Part=1});
+        ShowNextCaption(200);
+        AssertOverlay(PaintedLines()==4,"A new draft rolls in below the complete bilingual phrase");
+        captions.Offer("车队已经准备好换胎了。","The team is ready to change the tires.",first.ForPart(1,false));
+        ShowNextCaption(400);
+        AssertOverlay(PaintedLines()==4 && captions.History.Count==1 && shown.Contains("换胎"),
+            "A stream revision replaces only the active pair");
+        captions.Offer("安全车出动了。","The safety car is out.",new SpeechStep{Segment=31,Final=true});
+        ShowNextCaption(600);
+        AssertOverlay(PaintedLines()==6 && AccessibleName.Contains("安全车"),"Three full pairs fit in a taller window");
+        Snapshot(previews,10);
+        int full=CaptionCost(captions.History[0]);
+        Height=ToolbarHeight+U(8)+2*full-RowGap;
+        LayoutLines();
+        AssertOverlay(PaintedLines()==4,"Exact two-row height");
+        Height--;
+        LayoutLines();
+        AssertOverlay(PaintedLines()==2,"Do not crop a previous pair to fill leftover pixels");
+        preferences.Bilingual=false;
+        LayoutLines();
+        AssertOverlay(PaintedLines()>=2 && !AccessibleName.Contains("safety car"),
+            "Reflow earlier captions immediately when hiding the source");
+        preferences.Bilingual=true;
+        Height=U(295);
+        LayoutLines();
+        AssertOverlay(PaintedLines()==6,"Expanding brings the earlier pairs back");
+        captions.Offer("进站换胎。",new string('W',110),new SpeechStep{Segment=32,Final=true});
+        ShowNextCaption(3000);
+        int wrapped=PaintedLines();
+        Size=MinimumOverlay();
+        LayoutLines();
+        AssertOverlay(wrapped>6 && PaintedLines()==2,"Wrapping is measured and the active pair has priority");
+        Height=U(400);
+        LayoutLines();
+        int narrow=CaptionCost(new CaptionQueue.Frame{Zh=shown,En=original});
+        Width=U(1100);
+        LayoutLines();
+        AssertOverlay(CaptionCost(new CaptionQueue.Frame{Zh=shown,En=original})<narrow,
+            "The same bilingual row takes less height when widened");
+        preferences.KeepLast=false;
+        ShowNextCaption(5000);
+        AssertOverlay(PaintedLines()==0 && captions.History.Count==0,"Silence clears the display and its history");
+        var sourceOnly=preferences.Copy();
+        sourceOnly.Target="original";
+        ConfigureSettings(sourceOnly);
+        for(int i=0;i<3;i++){
+            captions.Offer("The race continues "+i,"",new SpeechStep{Segment=40+i,Final=true});
+            ShowNextCaption(6000+i*200);
+        }
+        AssertOverlay(PaintedLines()==3 && !Bilingual,"Original-only rolls one line per phrase");
+        RefreshRecognition();
+        AssertOverlay(PaintedLines()==0 && captions.History.Count==0 && pendingPaint==null,
+            "Refreshing models removes the active and earlier captions");
+        SetPaused(true);
+        AssertOverlay(captions.History.Count==0 && !speaking && PaintedLines()==1,"Pause leaves just the status");
+        Hide();
+    }
     internal void TestOverlay(string dir,string[] previews)
     {
         string path=Path.Combine(dir,"Qwen3.5-4B-test.gguf");
@@ -323,6 +407,7 @@ sealed partial class Subtitles
             Hit(new Point(Width/2,1))==Edge.Top && Hit(new Point(Width/2,Height/2))==Edge.Move,
             "Resize edges, corner and drag area");
         TestToolbar(json,previews);
+        CheckScrolling(previews);
     }
     internal void TestDispose(){DisposeTray();anim.Dispose();help.Dispose();}
 }
