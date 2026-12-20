@@ -89,7 +89,9 @@ sealed partial class Subtitles
 
     internal static void CheckLoginTray()
     {
-        foreach(bool play in new[]{false,true})using(var app=new Subtitles(new Preferences{AutoSleep=false})){
+        foreach(bool sleep in new[]{false,true})
+        foreach(bool play in new[]{false,true})
+        using(var app=new Subtitles(new Preferences{AutoSleep=sleep,VoiceEnabled=true,VoiceKeepReady=true},p=>true)){
             int starts=0,shown=0;
             app.Location=new Point(-15000,-15000);
             app.pendingStart=delegate{starts++;};
@@ -98,8 +100,19 @@ sealed partial class Subtitles
             Application.DoEvents();
             if(starts!=0 || shown!=0 || app.Visible || !app.tray.Visible || !app.paused ||
                 !app.anim.Enabled || !app.playItem.Enabled || app.pauseItem.Enabled)
-                throw new InvalidOperationException("Login must remain hidden and idle even without auto sleep");
+                throw new InvalidOperationException("Login must remain hidden and idle regardless of auto sleep");
             if(play){
+                // Keep voice preferences enabled without registering real hotkeys.
+                // Saving a change that normally restarts subtitles must not start capture.
+                var settings=new CaptionSettings(app.preferences,null,"r2t2-q8",true,
+                    new Rectangle(0,0,1920,1080),1){Location=app.Location,Opacity=0};
+                app.ShowSettings(settings,null);
+                settings.Controls.OfType<Button>().Single(b=>b.Text=="强力").PerformClick();
+                settings.AcceptButton.PerformClick();
+                Application.DoEvents();
+                if(starts!=0 || shown!=0 || app.Visible || !app.paused || app.settingsWindow!=null ||
+                    app.preferences.Filter!="strong" || !app.preferences.VoiceEnabled || !app.preferences.VoiceKeepReady)
+                    throw new InvalidOperationException("Saving settings at login must preserve voice and leave captions idle");
                 app.RestoreOverlay();
                 Application.DoEvents();
                 if(starts!=0 || !app.paused || app.anim.Interval!=50)
@@ -116,7 +129,7 @@ sealed partial class Subtitles
             if(!app.IsDisposed || (!play && starts!=0))
                 throw new InvalidOperationException("Failed to exit from login tray");
         }
-        Console.WriteLine("OK  Silent login, no model startup on restore, start once, exit before first show");
+        Console.WriteLine("OK  Silent login with auto sleep on/off, captions idle after save and restore, start once, exit before first show");
     }
     internal static void CheckTray(TranslationModel model)
     {
