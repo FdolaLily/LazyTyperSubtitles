@@ -7,7 +7,15 @@ using System.Windows.Forms;
 // Require a known transcription before allowing any input in the test form.
 internal static class VoiceTypingSmoke
 {
-    [STAThread] static void Main()
+    [STAThread] static int Main()
+    {
+        try{Run();return 0;}
+        catch(Exception e){
+            Console.Error.WriteLine("VoiceTypingSmoke failed: "+e.GetType().Name+" "+e.Message);
+            return 1;
+        }
+    }
+    static void Run()
     {
         Application.EnableVisualStyles();
         var pcm=SpeechSmoke.MakeClip();

@@ -27,7 +27,7 @@ $exe = Join-Path $outDir 'LazyTyper中文字幕.exe'
 $options = @(
     '/nologo', '/noconfig', '/target:winexe', '/platform:x64', '/langversion:5',
     '/codepage:65001', '/warn:4', "/out:$exe",
-    '/reference:System.dll', '/reference:System.Core.dll', '/reference:System.Drawing.dll',
+    '/reference:Accessibility.dll', '/reference:System.dll', '/reference:System.Core.dll', '/reference:System.Drawing.dll',
     '/reference:System.Windows.Forms.dll', '/reference:System.Web.Extensions.dll',
     "/r:$wpf\WindowsBase.dll", "/r:$wpf\UIAutomationClient.dll", "/r:$wpf\UIAutomationTypes.dll",
     '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll',

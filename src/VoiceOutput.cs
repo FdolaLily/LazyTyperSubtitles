@@ -40,7 +40,12 @@ internal sealed class VoiceOutput
 
     readonly IntPtr window,focus;
     readonly int pid;
-    readonly Task<int[]> initialElement;
+    sealed class Target
+    {
+        internal int[] Id;
+        internal VoiceEdit Nested;
+    }
+    readonly Task<Target> initialElement;
     internal bool Submitted {get;private set;}
     internal volatile bool Password;
     const string Changed="输入焦点已变化";
@@ -51,9 +56,12 @@ internal sealed class VoiceOutput
         window=gui.active;focus=gui.focus;pid=process;
         // UI Automation can cross process boundaries. Never do this on the
         // hotkey thread, and never ask another application for its text.
-        initialElement=Task.Run((Func<int[]>)FocusedElement);
+        initialElement=Task.Run(delegate{
+            try{return FocusedElement();}
+            catch(Exception){return null;} // The provider may disappear even if recording is later cancelled.
+        });
     }
-    internal bool IsWeChat
+    bool IsWeChat
     {
         get{
             try{using(var process=Process.GetProcessById(pid))return WeChatProcess(process.ProcessName);}
@@ -98,34 +106,73 @@ internal sealed class VoiceOutput
         GuiInfo gui;int process;
         return TryFocus(out gui,out process) && pid==process && window==gui.active && focus==gui.focus;
     }
+    internal static bool PreferPaste(string method,bool nested,bool weChat)
+    {
+        return method=="paste" || (method=="auto" && (nested || weChat));
+    }
+    internal static bool Container(ControlType type,bool focused)
+    {
+        return !focused && (type==ControlType.Document || type==ControlType.Custom ||
+            type==ControlType.Pane || type==ControlType.Group || type==ControlType.Window);
+    }
     // Custom editors can expose a generic container instead of an edit control.
     // Require a caret or a supported text pattern for these, except for WeChat's
     // known custom input. Buttons, shell lists and menus are never destinations.
-    bool Editable(AutomationElement element)
+    bool Editable(AutomationElement element,ControlType type,bool native)
     {
-        if(element==null)return false;
-        if(element.Current.IsPassword){Password=true;return false;}
-        if(!element.Current.IsEnabled ||
-            true.Equals(element.GetCurrentPropertyValue(ValuePattern.IsReadOnlyProperty,true)))return false;
-        var type=element.Current.ControlType;
+        if(true.Equals(element.GetCachedPropertyValue(ValuePattern.IsReadOnlyProperty,true)))return false;
         // .NET Framework can report an ordinary WindowsForms10.EDIT as a Pane.
         if(type==ControlType.Edit || type==ControlType.Document || type==ControlType.ComboBox ||
-           NativeEdit(focus))return true;
+           native)return true;
         if(type!=ControlType.Custom && type!=ControlType.Pane && type!=ControlType.Group &&
            type!=ControlType.Text && type!=ControlType.Window)return false;
         GuiInfo gui;int process;
         return TryFocus(out gui,out process) && gui.focus==focus && (gui.caret!=IntPtr.Zero ||
-            true.Equals(element.GetCurrentPropertyValue(AutomationElement.IsTextPatternAvailableProperty)) ||
-            true.Equals(element.GetCurrentPropertyValue(AutomationElement.IsValuePatternAvailableProperty)) || IsWeChat);
+            true.Equals(element.GetCachedPropertyValue(AutomationElement.IsTextPatternAvailableProperty)) ||
+            true.Equals(element.GetCachedPropertyValue(AutomationElement.IsValuePatternAvailableProperty)) || IsWeChat);
+    }
+    // One fresh batch per check, scoped to a single element. Do not carry a
+    // cached focus or password flag from recording into delivery.
+    static AutomationElement FocusSnapshot()
+    {
+        var request=new CacheRequest{TreeScope=TreeScope.Element,TreeFilter=Automation.RawViewCondition};
+        request.Add(AutomationElement.IsPasswordProperty);
+        request.Add(AutomationElement.IsEnabledProperty);
+        request.Add(AutomationElement.ControlTypeProperty);
+        request.Add(AutomationElement.HasKeyboardFocusProperty);
+        request.Add(AutomationElement.IsTextPatternAvailableProperty);
+        request.Add(AutomationElement.IsValuePatternAvailableProperty);
+        request.Add(ValuePattern.IsReadOnlyProperty);
+        using(request.Activate())return AutomationElement.FocusedElement;
     }
     // Chromium can host many editable elements in a single Win32 focus HWND.
-    int[] FocusedElement()
+    Target FocusedElement()
     {
-        try{
-            if(!SameFocus())return null;
-            var element=AutomationElement.FocusedElement;
-            return Editable(element)?element.GetRuntimeId():null;
-        }catch(Exception){return null;} // A disappearing or inaccessible provider must fail closed.
+        if(!SameFocus())return null;
+        var element=FocusSnapshot();
+        if(element==null)return null;
+        if(element.Cached.IsPassword){Password=true;return null;}
+        if(!element.Cached.IsEnabled)return null;
+        var type=element.Cached.ControlType;
+        bool native=NativeEdit(focus);
+        VoiceEdit nested=null;
+        if(!native && Container(type,element.Cached.HasKeyboardFocus)){
+            // A read-only document can host a writable control. Never grant
+            // access to the document itself based on the application name.
+            nested=VoiceEdit.Capture(focus);
+            if(nested==null && type==ControlType.Document)return null;
+            if(nested!=null && !Confirm(nested))return null;
+        }
+        if(nested==null && !Editable(element,type,native))return null;
+        var id=element.GetRuntimeId();
+        return id==null || id.Length==0 || !SameFocus()?null:new Target{Id=id,Nested=nested};
+    }
+    bool Confirm(VoiceEdit edit)
+    {
+        bool password;
+        bool valid=edit.StillFocused(out password);
+        if(password)Password=true;
+        return valid;
     }
 
     internal static string PlainText(string text)
@@ -164,12 +211,18 @@ internal sealed class VoiceOutput
     async Task<string> CompareFocusAsync(CancellationToken stop)
     {
         // Concurrent queries can race when an application starts its provider.
-        int[] before=await initialElement;
-        if(before==null || before.Length==0)return Unavailable;
-        if(stop.IsCancellationRequested)return "语音输入已取消";
-        int[] after=await Task.Run((Func<int[]>)FocusedElement);
-        if(after==null || after.Length==0)return Unavailable;
-        return before.SequenceEqual(after) && SameFocus()?null:Changed;
+        try{
+            var before=await initialElement;
+            if(before==null)return Unavailable;
+            if(stop.IsCancellationRequested)return "语音输入已取消";
+            return await Task.Run(delegate{
+                var after=FocusedElement();
+                if(after==null)return Unavailable;
+                if(!before.Id.SequenceEqual(after.Id) || (before.Nested==null)!=(after.Nested==null))return Changed;
+                if(before.Nested!=null && (!before.Nested.SameChild(after.Nested) || !Confirm(before.Nested)))return Changed;
+                return SameFocus()?null:Changed;
+            });
+        }catch(Exception){return Unavailable;} // Inaccessible or stale providers fail closed.
     }
     internal async Task<string> CheckTargetAsync(CancellationToken stop)
     {
@@ -181,13 +234,14 @@ internal sealed class VoiceOutput
         return stop.IsCancellationRequested?"语音输入已取消":await checks;
     }
     // Called on the WinForms thread after release. Return null only for a submitted batch.
-    internal async Task<string> TryTypeAsync(string text,bool paste,CancellationToken stop)
+    internal async Task<string> TryTypeAsync(string text,string method,CancellationToken stop)
     {
         text=PlainText(text);
         if(text.Length==0)return "没有可输入的文字";
         string issue=await CheckTargetAsync(stop);
         if(issue!=null)return issue;
-        if(paste){
+        bool nested=initialElement.Result.Nested!=null;
+        if(PreferPaste(method,nested,method=="auto" && !nested && IsWeChat)){
             using(var clip=new PasteClipboard()){
                 // A delayed-rendering clipboard owner can take seconds to
                 // respond. Only the short, guarded swap belongs on the UI thread.

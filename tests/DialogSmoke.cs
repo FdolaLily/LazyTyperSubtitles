@@ -8,6 +8,85 @@ using System.Windows.Forms;
 // writes disconnected. The dialog tests save only to a temporary directory.
 sealed partial class Subtitles
 {
+    internal static void CheckSettingsWindow(TranslationModel model)
+    {
+        int saves=0;
+        var offscreen=new Point(-15000,-15000);
+        var work=new Rectangle(-1920,0,1920,1080);
+        using(var app=new Subtitles(new Preferences(),p=>{saves++;return true;})){
+            app.choice=model;
+            app.Location=offscreen;
+            app.shown="";
+            app.Show();
+            Func<CaptionSettings> open=delegate{
+                var d=new CaptionSettings(app.preferences,model,"r2t2-q8",true,work,1);
+                var overlay=new Rectangle(-1400,710,1000,230);
+                d.AvoidOverlay(overlay,work);
+                if(!work.Contains(d.Bounds) || d.Bounds.IntersectsWith(overlay))
+                    throw new InvalidOperationException("Settings cover the overlay despite available room");
+                d.Location=offscreen;d.Opacity=0;
+                app.ShowSettings(d,null);
+                if(!app.Enabled || d.Modal || !d.Visible || d.Owner!=app || app.settingsWindow!=d)
+                    throw new InvalidOperationException("Settings must leave the overlay interactive");
+                return d;
+            };
+            var dialog=open();
+            dialog.Controls.OfType<Button>().Single(b=>b.Text=="强力").PerformClick();
+            app.EditSettings();
+            app.voiceItem.PerformClick();
+            if(app.settingsWindow!=dialog || app.OwnedForms.Length!=1 || dialog.Result.Filter!="strong" ||
+                !dialog.Controls.OfType<CheckBox>().Single(c=>c.Text=="启用语音输入").Visible)
+                throw new InvalidOperationException("Repeated open must reuse the same draft");
+
+            app.SetToolbarVisible(true);
+            app.pin.PerformClick();
+            app.bilingual.PerformClick();
+            app.modeItem.DropDownItems[0].PerformClick();
+            app.SourceMenu("r2t2-q8",app.ApplySettings);
+            app.sourceItem.DropDownItems.OfType<ToolStripMenuItem>().Single(i=>i.Text=="日语").PerformClick();
+            app.SetToolbarVisible(false);
+            app.PaintOverlay();
+            int previous=saves;
+            // Move the empty transparent test overlay without moving the system pointer.
+            var mouse=new MouseEventArgs(MouseButtons.Left,1,app.Width/2,app.Height/2,0);
+            app.OnMouseDown(mouse);
+            app.mouseOrigin=Point.Subtract(app.mouseOrigin,new Size(20,10));
+            app.OnMouseMove(new MouseEventArgs(MouseButtons.Left,1,-1,-1,0));
+            app.OnMouseUp(mouse);
+            var moved=app.Bounds;
+            if(app.dragging || app.Location==offscreen || saves!=previous+1 ||
+                app.preferences.WindowLeft!=app.Left || app.preferences.Filter=="strong")
+                throw new InvalidOperationException("Dragging with settings open must save only the movement");
+            dialog.AcceptButton.PerformClick();
+            if(!dialog.IsDisposed || app.settingsWindow!=null || saves!=previous+2 ||
+               app.TopMost || app.preferences.Bilingual || app.preferences.Mode!="stream" ||
+               app.preferences.Source!="ja" || app.preferences.Filter!="strong" || app.Bounds!=moved ||
+               app.preferences.WindowTop!=moved.Top || app.preferences.WindowLeft!=moved.Left)
+                throw new InvalidOperationException("Save must keep the new position, toolbar and tray choices");
+            app.Location=offscreen;
+            previous=saves;
+            dialog=open();
+            dialog.Controls.OfType<Button>().Single(b=>b.Text=="轻度").PerformClick();
+            dialog.CancelButton.PerformClick();
+            if(!dialog.IsDisposed || app.settingsWindow!=null || saves!=previous || app.preferences.Filter!="strong")
+                throw new InvalidOperationException("Cancel must discard the settings draft");
+            app.Hide();
+            app.WaitInTray();
+            dialog=open();
+            if(app.Visible || !app.paused)throw new InvalidOperationException("Settings woke the login tray");
+            dialog.Controls.OfType<Button>().Single(b=>b.Text=="轻度").PerformClick();
+            dialog.Close();
+            if(app.settingsWindow!=null || saves!=previous || app.preferences.Filter!="strong")
+                throw new InvalidOperationException("Close saved the draft");
+            dialog=open();
+            dialog.Controls.OfType<Button>().Single(b=>b.Text=="轻度").PerformClick();
+            app.shortcuts.Items.OfType<ToolStripMenuItem>().Single(i=>i.Text=="退出字幕").PerformClick();
+            if(!dialog.IsDisposed || !app.IsDisposed || saves!=previous || app.preferences.Filter!="strong")
+                throw new InvalidOperationException("Owner exit failed to discard the settings draft");
+        }
+        Console.WriteLine("OK  Modeless settings, drag, live toolbar and tray, save, cancel and owner exit");
+    }
+
     internal static void CheckLoginTray()
     {
         foreach(bool play in new[]{false,true})using(var app=new Subtitles(new Preferences{AutoSleep=false})){
@@ -360,6 +439,7 @@ internal static class DialogSmoke
             File.WriteAllText(path,"GGUF"+new string(' ',1024));
             var model=TranslationModel.FromFile(path);
             Subtitles.CheckLoginTray();
+            Subtitles.CheckSettingsWindow(model);
             VoiceOutputSmoke.CheckDialog();
             Subtitles.CheckTray(model);
             CheckSharing(model);

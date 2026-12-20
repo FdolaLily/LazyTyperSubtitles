@@ -45,7 +45,7 @@ internal sealed partial class CaptionSettings
         var explanation=LabelAt("",24,350,474,true);
         Choices(new[]{"自动","键盘输入","优先粘贴"},Preferences.VoiceMethods,values.VoiceMethod,310,delegate(string id){
             values.VoiceMethod=id;
-            explanation.Text=id=="auto"?"默认用键盘输入，在微信中优先粘贴。":
+            explanation.Text=id=="auto"?"默认用键盘输入，微信和嵌套编辑框优先粘贴。":
                 id=="keyboard"?"模拟键盘输入，不使用剪贴板。":"通过 Ctrl + V 粘贴，剪贴板不可用时改用键盘输入。";
         });
         var ready=new SettingCheck();

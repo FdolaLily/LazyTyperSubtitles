@@ -26,6 +26,7 @@ internal sealed partial class CaptionSettings : Form
     readonly Label durationHint=new Label();
     readonly float scale;
     readonly Font normal,heading,small;
+    readonly int fullHeight;
     const int Header=50;
     readonly PageTab[] tabs={new PageTab{Text="字幕"},new PageTab{Text="外观"},new PageTab{Text="后台"},
         new PageTab{Text="语音输入"}};
@@ -37,6 +38,24 @@ internal sealed partial class CaptionSettings : Form
     internal bool StartAtLogin { get {return startAtLogin.Checked;} }
     internal static string ModeLabel(string mode){return ModeNames[Math.Max(0,Array.IndexOf(Modes,mode))];}
     internal static string SourceName(string id){return id=="zh"?"中文":CaptionLanguages.Name(id);}
+
+    // Leave the caption body available for dragging, even on the tallest tab.
+    internal void AvoidOverlay(Rectangle overlay,Rectangle work)
+    {
+        var room=new Rectangle(Left,Top,Width,fullHeight);
+        int gap=U(12);
+        overlay.Inflate(gap,gap);
+        if(!room.IntersectsWith(overlay))return;
+        if(overlay.Top-room.Height>=work.Top)room.Y=overlay.Top-room.Height;
+        else if(overlay.Bottom+room.Height<=work.Bottom)room.Y=overlay.Bottom;
+        else if(overlay.Right+room.Width<=work.Right)room.X=overlay.Right;
+        else if(overlay.Left-room.Width>=work.Left)room.X=overlay.Left-room.Width;
+        else{
+            room.X=overlay.Left-work.Left>=work.Right-overlay.Right?work.Left:work.Right-room.Width;
+            room.Y=overlay.Top-work.Top>=work.Bottom-overlay.Bottom?work.Top:work.Bottom-room.Height;
+        }
+        Location=OverlayBounds.Fit(room,work,Size.Empty).Location;
+    }
 
     int U(int n){return (int)Math.Round(n*scale);}
     Font Face(float px,bool bold){return new Font("Microsoft YaHei UI",px*scale,
@@ -180,6 +199,7 @@ internal sealed partial class CaptionSettings : Form
         FormBorderStyle=FormBorderStyle.FixedDialog;ShowInTaskbar=false;ShowIcon=false;
         MinimizeBox=MaximizeBox=false;StartPosition=FormStartPosition.Manual;
         ClientSize=new Size(U(522),U(486+Header));
+        fullHeight=Height;
         Location=new Point(screen.Left+(screen.Width-Width)/2,screen.Top+(screen.Height-Height)/2);
         int dark=1;DwmSetWindowAttribute(Handle,20,ref dark,4);
         SuspendLayout();
@@ -239,6 +259,7 @@ internal sealed partial class CaptionSettings : Form
         footer=Place(new Panel{BackColor=Surface},24,0,474,1);
         save=ActionButton("保存",292,0,100);save.BackColor=Mint;save.ForeColor=Dark;AcceptButton=save;
         cancel=ActionButton("取消",404,0,94);cancel.DialogResult=DialogResult.Cancel;CancelButton=cancel;
+        cancel.Click+=delegate{Close();};
         Page(0);
         save.Click+=delegate{
             values.Source=sources[source.SelectedIndex];values.Target=targets[target.SelectedIndex];
@@ -247,6 +268,7 @@ internal sealed partial class CaptionSettings : Form
             values.AutoSleep=autoSleep.Checked;values.CloseToTray=closeToTray.Checked;
             ReadAppearance();
             DialogResult=DialogResult.OK;
+            Close();
         };
         ResumeLayout();
     }

@@ -16,7 +16,8 @@ sealed partial class Subtitles
         voiceItem=new ToolStripMenuItem("语音输入设置"),
         playItem=new ToolStripMenuItem("开始听写"),pauseItem=new ToolStripMenuItem("暂停听写"),
         modeItem=new ToolStripMenuItem("显示模式"),sourceItem=new ToolStripMenuItem("原声语言");
-    Form editor;
+    Form lexiconWindow;
+    CaptionSettings settingsWindow;
     Icon trayIcon;
     Point? trayAnchor;
 
@@ -112,7 +113,7 @@ sealed partial class Subtitles
             if(e.Button==MouseButtons.Right)trayAnchor=Cursor.Position;
         };
         shortcuts.Opening+=delegate(object o,System.ComponentModel.CancelEventArgs e){
-            if(editor!=null || setup!=null){trayAnchor=null;e.Cancel=true;if(editor!=null)editor.Activate();else setup.Activate();return;}
+            if(lexiconWindow!=null || setup!=null){trayAnchor=null;e.Cancel=true;(lexiconWindow??setup).Activate();return;}
             if(shortcuts.SourceControl!=null)trayAnchor=null;
             else if(!trayAnchor.HasValue)trayAnchor=Cursor.Position;
             SyncSleep(service.Sleeping);
@@ -151,7 +152,7 @@ sealed partial class Subtitles
     }
     void RestoreOverlay()
     {
-        if(editor!=null){editor.Activate();return;}
+        if(lexiconWindow!=null){lexiconWindow.Activate();return;}
         if(setup!=null){setup.Activate();return;}
         if(!Visible)Show();
         WindowState=FormWindowState.Normal;
@@ -164,43 +165,63 @@ sealed partial class Subtitles
     }
     void EditLexicon()
     {
-        if(editor!=null){editor.Activate();return;}
+        if(lexiconWindow!=null){lexiconWindow.Activate();return;}
         using(var dialog=new LexiconDialog(PersonalLexicon.Current,Screen.FromControl(this).WorkingArea,scale,
             value=>value.Save())){
-            editor=dialog;
+            lexiconWindow=dialog;
             try{dialog.ShowDialog(this);}
-            finally{editor=null;}
+            finally{lexiconWindow=null;}
         }
     }
     void EditSettings(bool voicePage=false)
     {
-        if(editor!=null){editor.Activate();return;}
-        if(!voicePage)RestoreOverlay();
+        if(exiting)return;
+        if(lexiconWindow!=null || setup!=null){(lexiconWindow??setup).Activate();return;}
+        if(settingsWindow!=null){
+            if(voicePage)settingsWindow.ShowVoicePage();
+            settingsWindow.Activate();
+            return;
+        }
         string asr=CaptionLanguages.CurrentAsrId();
         bool live=asr.StartsWith("r2t2-",StringComparison.Ordinal) && mode!="LazyTyper 分段听写";
         bool? login=LoginStartup.Enabled();
-        using(var dialog=new CaptionSettings(preferences,choice,asr,live,Screen.FromControl(this).WorkingArea,scale,
-            CaptionService.CanShare(asr),login))
-        {
-            editor=dialog;
-            try{
-                if(voicePage)dialog.ShowVoicePage();
-                dialog.FormClosing+=delegate(object sender,FormClosingEventArgs e){
-                    if(dialog.DialogResult!=DialogResult.OK || !login.HasValue || login==dialog.StartAtLogin)return;
-                    if(LoginStartup.SetEnabled(dialog.StartAtLogin))return;
-                    e.Cancel=true;
-                    MessageBox.Show(dialog,"无法更新当前账户的启动项。请检查写入权限，或还原此选项后保存。",
-                        "开机自启动",MessageBoxButtons.OK,MessageBoxIcon.Warning);
-                };
-                if(dialog.ShowDialog(this)==DialogResult.OK){
-                    dialog.Result.ModelPath=preferences.ModelPath;
-                    dialog.Result.AsrPath=preferences.AsrPath;
-                    dialog.Result.SpeechOnlySetup=preferences.SpeechOnlySetup;
-                    if(choice==null)dialog.Result.Target=preferences.Target;
-                    ApplySettings(dialog.Result);
-                }
-            }finally{editor=null;}
-        }
+        var work=Screen.FromControl(this).WorkingArea;
+        var dialog=new CaptionSettings(preferences,choice,asr,live,work,scale,CaptionService.CanShare(asr),login);
+        if(voicePage)dialog.ShowVoicePage();
+        if(Visible)dialog.AvoidOverlay(Bounds,work);
+        ShowSettings(dialog,login);
+    }
+    void ShowSettings(CaptionSettings dialog,bool? login)
+    {
+        settingsWindow=dialog;
+        string modeAtOpen=dialog.Result.Mode,sourceAtOpen=dialog.Result.Source;
+        bool hadTranslation=choice!=null;
+        dialog.FormClosing+=delegate(object sender,FormClosingEventArgs e){
+            if(e.CloseReason!=CloseReason.UserClosing || dialog.DialogResult!=DialogResult.OK ||
+                !login.HasValue || login==dialog.StartAtLogin)return;
+            if(LoginStartup.SetEnabled(dialog.StartAtLogin))return;
+            e.Cancel=true;
+            dialog.DialogResult=DialogResult.None;
+            MessageBox.Show(dialog,"无法更新当前账户的启动项。请检查写入权限，或还原此选项后保存。",
+                "开机自启动",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+        };
+        dialog.FormClosed+=delegate(object sender,FormClosedEventArgs e){
+            settingsWindow=null;
+            if(exiting || e.CloseReason!=CloseReason.UserClosing || dialog.DialogResult!=DialogResult.OK)return;
+            // The toolbar and tray remain live while this copy is being edited.
+            var result=dialog.Result;
+            result.AlwaysOnTop=preferences.AlwaysOnTop;
+            result.Bilingual=preferences.Bilingual;
+            result.ModelPath=preferences.ModelPath;
+            result.AsrPath=preferences.AsrPath;
+            result.SpeechOnlySetup=preferences.SpeechOnlySetup;
+            if(result.Mode==modeAtOpen)result.Mode=preferences.Mode;
+            if(result.Source==sourceAtOpen)result.Source=preferences.Source;
+            if(!hadTranslation || choice==null)result.Target=preferences.Target;
+            ApplySettings(result);
+        };
+        // The owner keeps its mouse input and closes the settings window on exit.
+        dialog.Show(this);
     }
     void ApplySettings(Preferences value)
     {

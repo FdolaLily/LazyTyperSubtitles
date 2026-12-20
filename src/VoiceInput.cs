@@ -112,9 +112,8 @@ internal sealed class VoiceInput : IDisposable
                     await Task.Delay(20,active.Stop);
             }
             active.Stop.ThrowIfCancellationRequested();
-            bool paste=options.VoiceMethod=="paste" || (options.VoiceMethod=="auto" && target.IsWeChat);
             string error=moved?"焦点已变化":!keys.Released(replay)?"未松开快捷键":
-                await target.TryTypeAsync(text,paste,active.Stop);
+                await target.TryTypeAsync(text,options.VoiceMethod,active.Stop);
             if(active.Stop.IsCancellationRequested)return;
             if(target.Password){Report("密码框不支持语音输入");return;}
             if(keys.ReplayLabel!=null)previous=text;
@@ -162,7 +161,7 @@ sealed partial class Subtitles
             voice=null;
         }
         if(voice==null && preferences.VoiceEnabled)
-            voice=new VoiceInput(preferences,scale,()=>editor!=null || setup!=null || shortcuts.Visible ||
+            voice=new VoiceInput(preferences,scale,()=>settingsWindow!=null || lexiconWindow!=null || setup!=null || shortcuts.Visible ||
                 (popup!=null && popup.Visible));
     }
 }

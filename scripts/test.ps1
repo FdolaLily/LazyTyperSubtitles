@@ -16,7 +16,7 @@ $wpf = Join-Path (Split-Path -Parent $compiler) 'WPF'
 $out = Join-Path $root 'bin\Tests'
 $src = @(Get-ChildItem -LiteralPath (Join-Path $root 'src') -File -Filter '*.cs' | Select-Object -ExpandProperty FullName)
 $options = @('/nologo','/target:exe','/platform:x64','/codepage:65001','/optimize+','/langversion:5',
-    '/r:System.Web.Extensions.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll',
+    '/r:Accessibility.dll','/r:System.Web.Extensions.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll',
     "/r:$wpf\WindowsBase.dll", "/r:$wpf\UIAutomationClient.dll", "/r:$wpf\UIAutomationTypes.dll",
     '/r:System.IO.Compression.dll','/r:System.IO.Compression.FileSystem.dll',
     "/resource:$root\vendor\lexicons\english-notices.txt,english-notices.txt",
